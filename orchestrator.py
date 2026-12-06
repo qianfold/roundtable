@@ -1346,8 +1346,9 @@ class Orchestrator:
 
                 read_paths = [files.translate(p) for p in job.opts.get("paths") or []] if tree else []
 
+                answer_timeout = int(self.cfg.get("timeout", 0)) or None
                 out = agent.ask(
-                    task_text(prompt), self.workspace, write, int(self.cfg.get("timeout", 900)), job.handle,
+                    task_text(prompt), self.workspace, write, answer_timeout, job.handle,
                     model=model, sessions=sessions or job.agent_sessions,
                     **({"isolated_worktree": tree} if tree else {}),
                     **({"read_paths": read_paths + material_dirs} if tree or material_dirs else {}),

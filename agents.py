@@ -496,7 +496,7 @@ class ConversationSessions:
             return {k: dict(v) if isinstance(v, dict) else v for k, v in self.data.items()}
 
 
-def _run(cmd, prompt: str, cwd, timeout: int, handle: RunHandle | None, env=None, *, timeout_stdout=None):
+def _run(cmd, prompt: str, cwd, timeout: int | None, handle: RunHandle | None, env=None, *, timeout_stdout=None):
     """返回 (stdout, stderr)；退出码非 0 时抛错。
     取消 -> AgentCancelled；本次超时 -> AgentTimeout（只结束本进程，不取消整场任务）。"""
     if handle and handle.cancelled:
@@ -547,8 +547,8 @@ def _run(cmd, prompt: str, cwd, timeout: int, handle: RunHandle | None, env=None
 CLAUDE_MAX_FACTOR = 2   # Claude 一直有输出时最多等单次超时的几倍
 
 
-def _run_stream(cmd, prompt: str, cwd, timeout: int, handle: RunHandle | None, env=None, *, max_factor=CLAUDE_MAX_FACTOR):
-    """和 _run 一样，但超时按“没有新输出”算：连续 timeout 秒没有输出、或总时长到 timeout × max_factor 才结束进程。
+def _run_stream(cmd, prompt: str, cwd, timeout: int | None, handle: RunHandle | None, env=None, *, max_factor=CLAUDE_MAX_FACTOR):
+    """设置时限时，连续 timeout 秒没有新输出、或总时长到 timeout × max_factor 才结束进程。
     超时抛 AgentTimeout，异常的 partial_stdout 带着已经收到的输出，调用方可以从里面取已写出的内容。"""
     if handle and handle.cancelled:
         raise AgentCancelled("已取消")
@@ -592,15 +592,14 @@ def _run_stream(cmd, prompt: str, cwd, timeout: int, handle: RunHandle | None, e
     threads = [threading.Thread(target=f, daemon=True) for f in (pump_out, pump_err, feed)]
     for t in threads:
         t.start()
-    start = time.time()
-    hard = start + timeout * max_factor
+    hard = time.time() + timeout * max_factor if timeout is not None else None
     why = None
     try:
         while p.poll() is None:
             now = time.time()
-            if now >= hard:
+            if hard is not None and now >= hard:
                 why = f"已运行 {int(timeout * max_factor // 60)} 分钟（单次超时的 {max_factor} 倍）仍没结束"
-            elif now >= last[0] + timeout:
+            elif timeout is not None and now >= last[0] + timeout:
                 why = f"连续 {max(1, int(timeout // 60))} 分钟没有新输出"
             if why:
                 _kill_tree(p)
@@ -688,11 +687,14 @@ class _JsonRpc:
         while True:
             if self.handle and self.handle.cancelled:
                 raise AgentCancelled("已取消")
-            left = deadline - time.time()
-            if left <= 0:
-                raise AgentTimeout("等待 Codex 超时")
+            wait = 1.0
+            if deadline is not None:
+                left = deadline - time.time()
+                if left <= 0:
+                    raise AgentTimeout("等待 Codex 超时")
+                wait = min(left, wait)
             try:
-                msg = self.q.get(timeout=min(left, 1.0))
+                msg = self.q.get(timeout=wait)
             except queue.Empty:
                 continue
             if msg is None:
@@ -1096,10 +1098,13 @@ class Agent:
             expected_session_id=None, deepseek_debate_opening=False, deepseek_web_first=False, isolated_worktree=None, read_paths=None,
             scoped_files=False) -> str:
         """sessions：这次对话自己的会话表（网页里每个对话一份）；不传就用全局 sessions.json。
+        timeout：答复时限（秒）；0 或 None 表示一直等到完成、失败或手动停止。
         extra_dirs：用户指定的本机目录，要给智能体放行读取（允许改文件时也可写）。
         preamble：开场说明，只在新建会话的第一条消息里发。
         fresh_prompt：新会话专用的完整指令；续接或沿用完整分叉时发送 prompt。
         expected_session_id：短指令所依赖的会话，排队或重试后若已更换则发送完整指令。"""
+        if timeout == 0:
+            timeout = None
         if write and scoped_files and not getattr(self, "SCOPED_FILE_WRITES", False):
             raise AgentError(f"{self.label} 没有可核验的单文件写入边界。可上传副本到工作区，或换一个支持限定写入目录的席位。")
         model = model or self.default_model()
@@ -1907,7 +1912,8 @@ class CodexAgent(Agent):
                 # 严格归属：线程和回合 ID 都要对得上；缺回合 ID 的通知一律不当成本回合的
                 return params.get("threadId") == sid and params.get("turnId") == tid
 
-            texts, deadline = [], time.time() + timeout
+            texts = []
+            deadline = time.time() + timeout if timeout is not None else None
             while True:
                 msg = rpc.next_notification(deadline)
                 m, p = msg.get("method"), msg.get("params") or {}
@@ -2062,9 +2068,14 @@ _BG_TASK = re.compile(r"running as a background task with task id:\s*(\S+)", re.
 _BG_TASK_DONE = re.compile(r'Task id "([^"]+)" (?:finished|completed|failed|(?:was )?cancell?ed)\b', re.I)
 _GEMINI_FORWARDED_REQUEST = re.compile(
     r"(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n)?<SYSTEM_MESSAGE>\n"
-    r"\[Message\] timestamp=\S+ sender=system priority=MESSAGE_PRIORITY_\w+ content=(.*)\n</SYSTEM_MESSAGE>",
-    re.DOTALL,
+    r"\[Message\] timestamp=\S+ sender=system priority=MESSAGE_PRIORITY_\w+ content=",
 )
+_GEMINI_REQUEST_ID = re.compile(r"\[Roundtable request [0-9a-f]{32}\]\n")
+_GEMINI_CLIP = re.compile(r"\n<truncated [0-9]+ bytes>")
+_GEMINI_CLIP_FOOTER = ("\n\nNOTE: The output was truncated because it was too long. "
+                       "Use a more targeted query or a smaller range to get the information you need.")
+_GEMINI_FULL_PREFIX_BYTES = 48 * 1024
+_GEMINI_BRIEF_PREFIX_BYTES = 2 * 1024
 GEMINI_MAX_FACTOR = 4   # Gemini 一直有进展时最多等单次超时的几倍
 GEMINI_BACKGROUND_UNKNOWN = "Gemini 在 Antigravity 里可能还在继续做这一步（Antigravity 没有提供从外面取消的办法），需要的话到 Antigravity 里点停止"
 GEMINI_STOPPED = "已放弃，之后的结果将忽略。" + GEMINI_BACKGROUND_UNKNOWN + "。"
@@ -2339,7 +2350,9 @@ class AntigravityAgent(Agent):
         if conv:
             path = self._transcript(conv)
             before = len(self._steps(conv, path))
-            text = prepare(False)
+            # A long forwarded request can lose its tail even in the full native log.
+            prompt = prepare(False).replace("\r\n", "\n")
+            text = f"[Roundtable request {uuid.uuid4().hex}]\n{prompt}"
             sent = False
             if _store().name(key) != name:
                 # 网页里改过对话标题：带上 --title 把新名字同步到 Antigravity；万一这样发不出去，再按原样发一次
@@ -2457,22 +2470,54 @@ class AntigravityAgent(Agent):
 
     @staticmethod
     def _request_text(step):
-        """Read the submitted text only from a native request record."""
+        """Return (visible request text, was clipped) only for native request records."""
         source, kind = step.get("source"), step.get("type")
         if (source, kind) not in {("USER_EXPLICIT", "USER_INPUT"), ("SYSTEM", "SYSTEM_MESSAGE")}:
             return None
         content = (step.get("content") or "").replace("\r\n", "\n")
-        if source == "USER_EXPLICIT":
-            if content.startswith("<USER_REQUEST>\n"):
-                body, closing, metadata = content[len("<USER_REQUEST>\n"):].rpartition("\n</USER_REQUEST>")
+        brief_clip = "content" in (step.get("truncated_fields") or [])
+        if source == "SYSTEM":
+            # Task senders share this envelope and must never open a user turn.
+            match = _GEMINI_FORWARDED_REQUEST.match(content)
+            if not match:
+                return None
+            body = content[match.end():]
+            if not brief_clip and body.endswith("\n</SYSTEM_MESSAGE>"):
+                return body.removesuffix("\n</SYSTEM_MESSAGE>"), False
+        else:
+            body = content.removeprefix("<USER_REQUEST>\n")
+            if not brief_clip and body != content:
+                request, closing, metadata = body.rpartition("\n</USER_REQUEST>")
                 if closing and (not metadata.strip() or metadata.startswith("\n<ADDITIONAL_METADATA>")):
-                    return body
-            return content
+                    return request, False
 
-        # agentapi send-message relays the prompt in a system envelope. The
-        # same envelope carries background notifications, under a task sender.
-        match = _GEMINI_FORWARDED_REQUEST.fullmatch(content)
-        return match.group(1) if match else None
+        # The full log drops the suffix and appends a native notice. A brief
+        # log may additionally elide a middle segment and retain the suffix.
+        for clip in _GEMINI_CLIP.finditer(body):
+            if brief_clip or body[clip.end():] == _GEMINI_CLIP_FOOTER:
+                return body[:clip.start()], True
+        return (content, False) if source == "USER_EXPLICIT" else None
+
+    @staticmethod
+    def _matches_clipped_request(step, visible, expected):
+        if not _GEMINI_REQUEST_ID.match(visible):
+            return False
+        if expected.startswith(visible):
+            return True
+        if not visible.endswith("\ufffd"):
+            return False
+        # If the native byte limit splits a UTF-8 character, its rendered
+        # replacement must occur at precisely that boundary in our own prompt.
+        # Keep genuine replacement characters throughout the comparison.
+        content = step["content"].replace("\r\n", "\n")
+        header = content[:content.index(visible)]
+        limit = (_GEMINI_BRIEF_PREFIX_BYTES if "content" in (step.get("truncated_fields") or [])
+                 else _GEMINI_FULL_PREFIX_BYTES)
+        remaining = limit - len(header.encode("utf-8"))
+        if remaining <= 0:
+            return False
+        predicted = expected.encode("utf-8")[:remaining].decode("utf-8", errors="replace")
+        return visible == predicted
 
     @classmethod
     def _followup_steps(cls, steps, expected_prompt):
@@ -2483,23 +2528,30 @@ class AntigravityAgent(Agent):
                 continue
             if start is not None:
                 return steps[start:i]
-            if request == expected_prompt or (expected_prompt is None and step.get("source") == "USER_EXPLICIT"):
+            body, clipped = request
+            if expected_prompt is None:
+                matches = step.get("source") == "USER_EXPLICIT"
+            elif clipped:
+                # The unique ID identifies this dispatch, including identical back-to-back prompts.
+                matches = cls._matches_clipped_request(step, body, expected_prompt)
+            else:
+                matches = body == expected_prompt
+            if matches:
                 start = i
         return steps[start:] if start is not None else []
 
     def _wait_transcript(self, conv, timeout, handle, after=0, path=None, *, expected_prompt=None):
         """等对话记录里出现第 after 步之后的模型回复，且回合已结束、日志在稳定窗口内不再变化。
         path：续接时固定用发送前选定的那份日志，保证 after 的步数对得上。
-        超时按“没有进展”算：Gemini 停不下来，它还在干活（日志在变）就接着等；连续 timeout 秒没动静才放弃，
-        另外最长不超过 timeout 的 GEMINI_MAX_FACTOR 倍。"""
+        timeout=None 时等待终稿、停止或报错；有限时按无进展时间及 GEMINI_MAX_FACTOR 倍总时长判定。"""
         if expected_prompt is not None:
             expected_prompt = expected_prompt.replace("\r\n", "\n")
         start = time.time()
-        hard_deadline = start + timeout * GEMINI_MAX_FACTOR
+        hard_deadline = None if timeout is None else start + timeout * GEMINI_MAX_FACTOR
         stable = self.stable_seconds()
         last_size, stable_since = -1, start
         last_activity = start
-        while time.time() < min(hard_deadline, last_activity + timeout):
+        while timeout is None or time.time() < min(hard_deadline, last_activity + timeout):
             p = path or self._transcript(conv)
             if os.path.exists(p):
                 size = os.path.getsize(p)
@@ -3091,7 +3143,7 @@ class DeepSeekAgent(Agent):
         return ("已打开 DeepSeek Harness。圆桌调用它的命令行时，需要环境变量 DEEPSEEK_API_KEY，"
                 "或在 ⚙ 设置里勾选“沿用 DeepSeek Harness 桌面版的登录”。设置好后点“我已登录”。")
 
-    def _patch_file(self, model, effort=None, *, opening_budget=None, readonly_roots=None):
+    def _patch_file(self, model, effort=None, *, answer_timeout=None, readonly_roots=None):
         """生成本次启动的模型、登录及工具权限补丁。调用方在进程退出后删除。"""
         # 沿用桌面版登录时走账号通道（deepseek-account，和桌面版一样按账号余额计费）；否则走 API Key 通道
         provider = self.cfg.get("provider") or ("deepseek-account" if self.cfg.get("use_desktop_login") else "deepseek-official")
@@ -3101,10 +3153,12 @@ class DeepSeekAgent(Agent):
         if self.cfg.get("use_desktop_login"):
             for pid in ("authorization", "deepseek-account", "credentials"):
                 lines += [f"- id: {pid}", "  disabled: false"]
-        if opening_budget is not None:
+        if getattr(_LOCAL, "deepseek_debate_opening", False):
+            # 设置了回答时限时，预留至少一半时间成稿；不限时时只按工具步数收稿。
+            opening_budget = None if answer_timeout is None else min(180, answer_timeout / 2)
             plugin = (Path(ROOT) / "tools" / "dsh_debate_opening.mjs").as_uri()
             lines += ["- insert:", "    - id: roundtable-debate-opening", f"      name: {json.dumps(plugin)}",
-                      "      config:", f"        budgetSeconds: {opening_budget}"]
+                      "      config:", f"        budgetSeconds: {json.dumps(opening_budget)}"]
             if getattr(_LOCAL, "deepseek_web_first", False):
                 lines.append("        webFirst: true")
         if readonly_roots is not None:
@@ -3136,9 +3190,7 @@ class DeepSeekAgent(Agent):
         if effort and effort not in self.LEVELS:
             raise AgentError(f"DeepSeek 没有这个思考强度：{effort}")
         cwd = self.execution_dir(workspace)
-        # 普通首轮最多查三分钟；短超时给成稿至少留出一半时间。
-        opening_budget = min(180, timeout / 2) if getattr(_LOCAL, "deepseek_debate_opening", False) else None
-        patch = self._patch_file(mbase, effort or None, opening_budget=opening_budget,
+        patch = self._patch_file(mbase, effort or None, answer_timeout=timeout,
                                  readonly_roots=None if write else _read_roots(workspace, cwd))
         env = dict(os.environ if write else _readonly_env("deepseek"), ELECTRON_RUN_AS_NODE="1")
         try:

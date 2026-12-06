@@ -38,7 +38,7 @@ CFG_PATH = os.path.join(ROOT, "config.json")
 DEFAULT_CFG = {
     "port": 8765,
     "workspace": "workspace",
-    "timeout": 900,
+    "timeout": 0,
     "default_mode": "direct",
     "browser": "window",
     "auto_exit": True,
@@ -107,7 +107,7 @@ def current_settings():
     return {
         "default_mode": CFG.get("default_mode") if CFG.get("default_mode") in MODES else "direct",
         "gemini_backend": gemini_backend(CFG),
-        "timeout": int(CFG.get("timeout", 900)),
+        "timeout": int(CFG.get("timeout", DEFAULT_CFG["timeout"])),
         "port": int(CFG.get("port", 8765)),
         "browser": CFG.get("browser") if CFG.get("browser") in BROWSERS else "window",
         "window_available": desktop.available(),
@@ -129,8 +129,8 @@ def apply_settings(body):
         new["default_mode"] = body["default_mode"]
     if "timeout" in body:
         v = body["timeout"]
-        if type(v) is not int or not 60 <= v <= 7200:
-            raise RequestError("单次超时必须是 60–7200 秒的整数")
+        if type(v) is not int or (v != 0 and not 60 <= v <= 7200):
+            raise RequestError("单次超时请填 0（不限时）或 60–7200 秒的整数")
         new["timeout"] = v
     if "port" in body:
         v = body["port"]

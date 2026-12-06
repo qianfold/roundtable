@@ -72,7 +72,7 @@
 如果它的输出要特别处理、或者根本不是“一问一答就退出”的命令行（比如要连本地服务），就写一个 Python 插件：在 `plugins` 里放一个 `.py` 文件，定义一个 `Agent`（或 `CliAgent`）的子类。样例见 `docs\plugin-examples\example_agent.py`。
 
 - 继承 `CliAgent`：参数照上面的表写在 `SPEC` 里，只改要特殊处理的部分（比如重写 `parse_output`）。
-- 继承 `Agent`：至少实现 `find()`（找到程序返回路径，找不到返回 `None`）和 `_ask(prompt, workspace, write, timeout, handle, model, key)`（发一条指令、返回回答文字）。其余可选的接口（登录、用量、取消方式、续接）见 `agents.py` 里 `Agent` 类的说明。启动子进程请用 `agents._run`，这样“停止”按钮和超时才管得住它。
+- 继承 `Agent`：至少实现 `find()`（找到程序返回路径，找不到返回 `None`）和 `_ask(prompt, workspace, write, timeout, handle, model, key)`（发一条指令、返回回答文字）。其余可选的接口（登录、用量、取消方式、续接）见 `agents.py` 里 `Agent` 类的说明。`timeout` 为 `None` 表示不限时，为正数时表示秒数。启动子进程请用 `agents._run` 并传入 `handle` 和 `timeout`，这样用户仍能手动停止。
 
 Python 插件就是在圆桌里运行的代码，只放你自己写的或信得过的文件。
 

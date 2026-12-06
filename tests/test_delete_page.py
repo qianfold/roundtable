@@ -36,7 +36,7 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "send_path", "send_path_failed", "send_path_alias", "send_path_again", "send_switch_back",
          "send_path_removed", "send_upload_removed", "custom_rounds", "decision_resume_en",
          "ui_layout_overflow", "ui_markdown", "ui_verdict_steps", "ui_failed_worktree", "ui_card_summary", "ui_compare_views", "ui_dialogs", "ui_inline_rename",
-         "ui_dialog_queue", "ui_dialog_focus", "ui_drawer_left", "ui_drawer_right", "ui_title_en",
+         "ui_answer_timeout", "ui_dialog_queue", "ui_dialog_focus", "ui_drawer_left", "ui_drawer_right", "ui_title_en",
          "ui_column_scroll", "ui_member_notices", "ui_legacy_card_owner", "ui_muted_contrast", "ui_composer_fit", "ui_login", "ui_file_chips", "ui_chip_scope",
          "ui_interrupted_agent_clock", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved"]
@@ -130,6 +130,11 @@ const fixture = (() => {
     if (path === "/api/login") { stages.loginOpened = (stages.loginOpened || 0) + 1; return Response.json({ok:true,note:"已打开登录窗口",checkable:true}); }
     if (path === "/api/auth/check") { stages.checks = (stages.checks || 0) + 1; if (stages.checks >= 2) stages.loggedIn = true;
       return Response.json({ok:stages.loggedIn ? true : false}); }
+    if (path === "/api/settings" && scenario === "ui_answer_timeout") {
+      if (opts.method === "POST") stages.savedTimeout = JSON.parse(opts.body).timeout;
+      return Response.json({settings:{default_mode:"direct",timeout:stages.savedTimeout ?? 900,port:8765,
+        gemini_backend:"cli",browser:"app",auto_exit:true,agents:{}},options:{},restart:[]});
+    }
     if (path === "/api/settings") return Response.json({settings:{default_mode:"direct",timeout:900,port:8765,
       browser:"app",auto_exit:true,agents:{}},options:{},app_mode:false});
     pending++; touch();
@@ -659,6 +664,18 @@ const fixture = (() => {
                                         !el("#pills .login-btn"), 15000);
       return {scenario,passed:!!(shown && warned && stages.loginOpened === 1 && cleared && !uncaught),
         shown,warned,opened:stages.loginOpened,checks:stages.checks,cleared};
+    }
+    if (scenario==="ui_answer_timeout") {
+      el("#settingsBtn").click(); await until(() => el("#settings").open, 500);
+      el('.set-nav [data-page="collab"]').click();
+      const input = el("#setTimeout"), oldLimit = input.value;
+      input.value = "0";
+      const valid = input.checkValidity();
+      el("#setSave").click();
+      const saved = await until(() => stages.savedTimeout === 0 && !el("#setSave").disabled, 1000);
+      el("#setClose").click(); el("#settingsBtn").click();
+      const restored = await until(() => el("#settings").open && input.value === "0", 1000);
+      return {scenario,passed:!!(oldLimit==="900" && valid && saved && restored && !uncaught),oldLimit,valid,saved,restored};
     }
     if (scenario==="ui_title_en") {
       await resize(1024);

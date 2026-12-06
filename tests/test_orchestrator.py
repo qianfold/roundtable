@@ -544,6 +544,18 @@ class TestOrchestratorFixes(unittest.TestCase):
         assert job.state == "error", f"expected error, got {job.state}"
         assert any(e["kind"] == "error" and "a" in e["text"] for e in job.events)
 
+    def test_review_passes_the_selected_answer_timeout_to_author_and_reviewers(self):
+        for cfg, expected in (({}, None), ({"timeout": 0}, None), ({"timeout": 900}, 900)):
+            with self.subTest(config=cfg):
+                engine, job = make_engine("review", ["codex", "reviewer"], self.ws)
+                engine.cfg = cfg
+                engine.agents["codex"].ask.return_value = "Initial draft"
+                engine.agents["reviewer"].ask.return_value = "结论：通过"
+                engine._run(job)
+                self.assertEqual(job.state, "done")
+                for seat in engine.agents.values():
+                    self.assertEqual(seat.ask.call_args.args[3], expected)
+
     def test_02_review_mixed_verdict_triggers_revision(self):
         """对应审查汇总验证 2（第 12 项）：正文提到通过但末行要求修改，必须进入作者修订。"""
         engine, job = make_engine("review", ["a", "b"], self.ws)

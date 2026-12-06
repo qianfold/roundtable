@@ -5,6 +5,7 @@
 """
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -173,6 +174,47 @@ class MemberTimeout(unittest.TestCase):
             h.cancel()
         self.assertEqual(seen, [True])
 
+    def test_codex_can_finish_after_long_silence_or_be_stopped(self):
+        for timeout, stop, expected_error in [(None, False, None), (900, False, AgentTimeout),
+                                              (None, True, AgentCancelled)]:
+            with self.subTest(timeout=timeout, stop=stop):
+                handle = RunHandle()
+                reader = agents._JsonRpc.__new__(agents._JsonRpc)
+                reader.handle, reader.q = handle, mock.Mock()
+                clock = [1000]
+                messages = iter([{"method": "item/completed", "params": {"threadId": "T", "turnId": "turn-1",
+                                 "item": {"type": "agentMessage", "text": "finished"}}},
+                                 {"method": "turn/completed", "params": {"threadId": "T",
+                                  "turn": {"id": "turn-1", "status": "completed"}}}])
+                def read(timeout):
+                    if clock[0] == 1000:
+                        clock[0] += 2000
+                        if stop:
+                            handle.cancel()
+                        raise queue.Empty
+                    return next(messages)
+                reader.q.get.side_effect = read
+                rpc = FakeRpc({"thread/resume": {"sandbox": {"type": "readOnly", "networkAccess": False}}})
+                rpc.next_notification = reader._get
+                agent = agents.CodexAgent({"register_project": False})
+                with mock.patch.object(agent, "find", return_value="codex.exe"), \
+                        mock.patch.object(agents, "_JsonRpc", rpc), mock.patch.object(agents, "_store") as store, \
+                        mock.patch.object(agents.time, "time", side_effect=lambda: clock[0]):
+                    store.return_value.get.return_value = "T"
+                    if expected_error:
+                        with self.assertRaises(expected_error):
+                            agent._ask_app_server("question", ".", False, timeout, handle, "m@high", "key")
+                    else:
+                        self.assertEqual(agent._ask_app_server("question", ".", False, timeout, handle, "m@high", "key"),
+                                         "finished")
+                self.assertEqual(rpc.calls.count("turn/start"), 1)
+
+    def test_cli_and_claude_collect_unlimited_answers(self):
+        cmd = [sys.executable, "-c", "import sys; print(sys.stdin.read())"]
+        for run in (agents._run, agents._run_stream):
+            with self.subTest(run=run.__name__):
+                self.assertEqual(run(cmd, "finished", None, None, RunHandle())[0], "finished")
+
 
 class AntigravityNoResend(unittest.TestCase):
     """场景 3：消息已送达后等待失败，不能再 new-conversation 重发。"""
@@ -184,12 +226,12 @@ class AntigravityNoResend(unittest.TestCase):
         a._transcript = mock.Mock(return_value="t.jsonl")
         return a
 
-    def run_ask(self, a, existing="existing"):
+    def run_ask(self, a, existing="existing", prompt="sample"):
         with mock.patch.object(agents, "_store") as store:
             store.return_value.get.return_value = existing
             store.return_value.label = ""
             store.return_value.name.return_value = "圆桌-mock"  # 会话名没变：不带 --title
-            return a._ask("sample", ".", False, 1, None, "mock", "k")
+            return a._ask(prompt, ".", False, 1, None, "mock", "k")
 
     def sent(self, a):
         return [c.args[0][0] for c in a._agentapi.call_args_list]
@@ -203,7 +245,7 @@ class AntigravityNoResend(unittest.TestCase):
                 self.run_ask(a)
             self.assertEqual(self.sent(a), ["send-message"], f"{type(exc).__name__} 后出现了重发")
 
-    def followup(self, rows, before=1):
+    def followup(self, rows, before=1, prompt="sample"):
         agent = self.make()
         final = {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "上一轮"}
         history = [final] * before
@@ -220,7 +262,7 @@ class AntigravityNoResend(unittest.TestCase):
         with mock.patch.object(agents.time, "time", side_effect=lambda: now[0]), \
                 mock.patch.object(agents.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
             try:
-                return self.run_ask(agent)
+                return self.run_ask(agent, prompt=prompt)
             finally:
                 self.assertEqual(self.sent(agent), ["send-message"])
 
@@ -248,6 +290,81 @@ class AntigravityNoResend(unittest.TestCase):
             explicit = f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"
             return [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": explicit}, self.reply("本轮")]
         self.assertEqual(self.followup(steps), "本轮")
+
+    def clipped_forwarded(self, prefix, sender="system"):
+        row = self.forwarded(prefix, sender)
+        row["content"] = row["content"].removesuffix("\n</SYSTEM_MESSAGE>") + (
+            "\n<truncated 5575 bytes>\n\nNOTE: The output was truncated because it was too long. "
+            "Use a more targeted query or a smaller range to get the information you need.")
+        return row
+
+    def test_clipped_followup_collects_matching_dispatch_only(self):
+        self.assertEqual(self.followup(lambda sent: [
+            self.clipped_forwarded(sent[:-3]), self.reply("需要修改")]), "需要修改")
+        submitted = []
+        for _ in range(2):
+            def other_dispatch(sent):
+                marker, _, body = sent.partition("\n")
+                self.assertRegex(marker, r"^\[Roundtable request [0-9a-f]{32}\]$")
+                submitted.append(marker)
+                other = "[Roundtable request " + "0" * 32 + "]\n" + body
+                return [self.clipped_forwarded(other[:-3]), self.reply("另一份稿")]
+            with self.assertRaises(AgentTimeout):
+                self.followup(other_dispatch)
+        self.assertNotEqual(*submitted)
+
+    def test_clipped_request_closes_previous_turn_even_without_dispatch_id(self):
+        with self.assertRaises(AgentTimeout):
+            self.followup(lambda sent: [self.forwarded(sent), self.clipped_forwarded("另一次续问"),
+                                        self.reply("下一轮回复")])
+
+    def test_clipped_request_rejects_task_sender_and_changed_visible_text(self):
+        for clipped in (lambda sent: self.clipped_forwarded(sent[:-3], sender="task-1"),
+                        lambda sent: self.clipped_forwarded(sent[:-3] + "其他文本")):
+            with self.subTest(clipped=clipped), self.assertRaises(AgentTimeout):
+                self.followup(lambda sent: [clipped(sent), self.reply("无关")])
+
+    def test_brief_log_keeps_the_marker_before_a_multibyte_cut(self):
+        def steps(sent):
+            text = self.forwarded(sent)["content"].removesuffix("\n</SYSTEM_MESSAGE>")
+            clipped = text.encode("utf-8")[:-2].decode("utf-8", errors="ignore")
+            row = self.forwarded(sent)
+            row["content"] = clipped + "\n<truncated 120 bytes>\n尾部\n</SYSTEM_MESSAGE>"
+            row["truncated_fields"] = ["content"]
+            return [row, self.reply("本轮")]
+        self.assertEqual(self.followup(steps, prompt="多字节输入あ"), "本轮")
+
+    def test_legacy_request_requires_the_complete_text(self):
+        scope = agents.AntigravityAgent._followup_steps
+        prompt = "旧版输入，不含唯一标识"
+        final = self.reply("正文")
+        complete = [self.forwarded(prompt), final]
+        self.assertEqual(scope(complete, prompt), complete)
+        self.assertEqual(scope([self.clipped_forwarded(prompt[:-1]), final], prompt), [])
+
+    def test_clipped_multibyte_character_must_match_native_byte_boundary(self):
+        scope = agents.AntigravityAgent._followup_steps
+        marker = "[Roundtable request " + "a" * 32 + "]\n"
+        final = self.reply("需要修改")
+        header = self.forwarded("")["content"].removesuffix("\n</SYSTEM_MESSAGE>")
+        for limit in (2048, 49152):
+            with self.subTest(limit=limit):
+                padding = limit - len((header + marker).encode("utf-8")) - 1
+                prefix = marker + "中" * (padding // 3) + "x" * (padding % 3)
+                prompt = prefix + "漢字与正文"
+                visible = (header + prompt).encode("utf-8")[:limit].decode("utf-8", errors="replace")
+                self.assertEqual(visible, header + prefix + "\ufffd")
+                row = self.clipped_forwarded(visible[len(header):])
+                if limit == 2048:
+                    row["truncated_fields"] = ["content"]
+                self.assertEqual(scope([row, final], prompt), [row, final])
+                self.assertEqual(scope([row, final], prefix + "ASCII 文字"), [])
+                self.assertEqual(scope([row, final], prompt.replace("中", "无", 1)), [])
+                self.assertEqual(scope([row, final], prefix + "\ufffd原文"), [row, final])
+                earlier = self.clipped_forwarded(prefix[:-6] + "\ufffd")
+                if limit == 2048:
+                    earlier["truncated_fields"] = ["content"]
+                self.assertEqual(scope([earlier, final], prompt), [])
 
     def test_followup_rejects_unrelated_or_incomplete_boundaries(self):
         def pending(text):

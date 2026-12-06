@@ -3,10 +3,10 @@ export const name = 'roundtable-debate-opening'
 export const inject = ['headlessStartup']
 
 export function apply(ctx, { budgetSeconds, webFirst = false }) {
-  if (!Number.isFinite(budgetSeconds) || budgetSeconds < 0) {
-    throw new TypeError('budgetSeconds must be a non-negative duration')
+  if (budgetSeconds !== null && (!Number.isFinite(budgetSeconds) || budgetSeconds < 0)) {
+    throw new TypeError('budgetSeconds must be null or a non-negative duration')
   }
-  const deadline = performance.now() + budgetSeconds * 1000
+  const deadline = budgetSeconds === null ? Infinity : performance.now() + budgetSeconds * 1000
   let owner, turn, timer, restoreTools, removeReminder, restoreFirstBatch
   let steps = 0, started = false
 
@@ -60,11 +60,13 @@ export function apply(ctx, { budgetSeconds, webFirst = false }) {
     if (event.type === 'turn/start' && !started) {
       started = true
       turn = event.data.turn
-      const remaining = deadline - performance.now()
-      if (remaining <= 0) wrapUp()
-      else {
-        timer = setTimeout(wrapUp, remaining)
-        timer.unref()
+      if (Number.isFinite(deadline)) {
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) wrapUp()
+        else {
+          timer = setTimeout(wrapUp, remaining)
+          timer.unref()
+        }
       }
     } else if ((event.type === 'step/end' || event.type === 'turn/end') && event.data.turn === turn) {
       if (event.type === 'turn/end') finish()

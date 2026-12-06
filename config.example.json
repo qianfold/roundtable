@@ -1,7 +1,7 @@
 {
   "port": 8765,
   "workspace": "workspace",
-  "timeout": 900,
+  "timeout": 0,
   "default_mode": "direct",
   "browser": "window",
   "auto_exit": true,

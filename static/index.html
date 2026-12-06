@@ -193,8 +193,8 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
         <h3>协作偏好</h3>
         <label class="set"><span>默认模式</span><select id="setMode">
           <option value="direct">直接下达</option><option value="collab">分工合作</option><option value="review">互相审查</option><option value="debate">辩论</option></select></label>
-        <label class="set"><span>单次超时</span><span><input type="number" id="setTimeout" min="60" max="7200" style="width:90px"> 秒（Claude / Codex 一次回答最多等多久）</span></label>
-        <div class="hint">Gemini 中途停不下来，所以按“有没有进展”算：只要它还在干活就继续等，连续这么久没有新进展才放弃，最长等这个时间的 4 倍。</div>
+        <label class="set"><span>单次超时</span><span><input type="number" id="setTimeout" min="0" max="7200" required style="width:90px"> 秒（0 = 不限时，限时可填 60–7200）</span></label>
+        <div class="hint">设置限时后，Claude 按最近一次输出计时，最长等待 2 倍时限。Antigravity 按最近一次进展计时，最长等待 4 倍时限。</div>
       </section>
       <section class="set-page" data-page="look" hidden>
         <h3>外观与排版</h3>

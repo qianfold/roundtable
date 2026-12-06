@@ -919,6 +919,26 @@ class GeminiWaitTests(unittest.TestCase):
         self.assertIsInstance(res, agents.AgentTimeout)
         self.assertTrue(60 <= t <= 63, t)
 
+    def test_no_deadline_collects_a_final_after_a_long_silence_and_allows_stop(self):
+        agent = self.A({})
+        final = {"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "content": "最终答复"}
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                handle = agents.RunHandle()
+                now = [100.0]
+                def advance(_):
+                    now[0] += 8000
+                    if stop:
+                        handle.cancel()
+                with mock.patch.object(agents.time, "time", side_effect=lambda: now[0]), \
+                        mock.patch.object(agents.time, "sleep", side_effect=advance), \
+                        mock.patch.object(agent, "_read_steps", side_effect=[[], [] if stop else [final]]):
+                    if stop:
+                        with self.assertRaises(AgentCancelled):
+                            agent._wait_transcript("conv", None, handle, path="missing.jsonl")
+                    else:
+                        self.assertEqual(agent._wait_transcript("conv", None, handle, path="missing.jsonl"), "最终答复")
+
 
 class FriendlyErrors(unittest.TestCase):
     """登录失效等报错：换成一句怎么处理的提示，原始输出折叠保留。"""
@@ -1289,9 +1309,9 @@ class DeepSeekAdapter(unittest.TestCase):
             patches.append(Path(cmd[cmd.index("--patch") + 1]).read_text(encoding="utf-8"))
             return self.OK, ""
         with mock.patch.object(agents, "_run", side_effect=capture):
-            for opening, timeout in ((True, 900), (True, 30), (False, 900)):
+            for opening, timeout in ((True, 900), (True, 30), (False, 900), (True, None)):
                 a.ask("问", self.ws, False, timeout, model="deepseek-flash@max", sessions=store,
-                      deepseek_debate_opening=opening, deepseek_web_first=(timeout == 900))
+                      deepseek_debate_opening=opening, deepseek_web_first=(timeout in (900, None)))
         plugin = (ROOT / "tools" / "dsh_debate_opening.mjs").resolve().as_uri()
         self.assertIn(plugin, patches[0])
         self.assertIn("budgetSeconds: 180", patches[0])
@@ -1300,6 +1320,9 @@ class DeepSeekAdapter(unittest.TestCase):
         self.assertNotIn("webFirst:", patches[1])
         self.assertNotIn("webFirst:", patches[2])
         self.assertNotIn(plugin, patches[2])
+        self.assertIn(plugin, patches[3])
+        self.assertIn("budgetSeconds: null", patches[3])
+        self.assertIn("webFirst: true", patches[3])
         self.assertTrue(all("reasoningEffort: max" in p for p in patches))
 
     def write_old_session(self, sid):
@@ -1804,6 +1827,7 @@ assert.deepEqual(await run(22,0.03,2), [["read"],[]]);
 assert.deepEqual(await run(23,60,0,true), [["read"]]);
 const both = ["web_search","web_fetch"];
 const all = ["read",...both];
+assert.deepEqual(await run(7,null,1,false,both), [both,all,all,[]]);
 assert.deepEqual(await run(1,60,0,false,both), [both,all,all,[]]);
 assert.deepEqual(await run(18,60,0,false,["web_fetch"]), [["web_fetch"],["read","web_fetch"],["read","web_fetch"],[]]);
 assert.deepEqual(await run(1,60,0,false,[]), [["read"],["read"],["read"],[]]);

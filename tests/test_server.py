@@ -72,6 +72,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(record.read_bytes(), before)
         self.assertIs(self.app.ORCH.jobs[job.id], job)
 
+    def test_answer_timeout_defaults_to_unlimited_and_roundtrips(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(self.app.CFG), \
+                patch.object(self.app, "CFG_PATH", str(Path(d) / "config.json")):
+            self.assertEqual(self.app.load_cfg()["timeout"], 0)
+            self.app.CFG.pop("timeout", None)
+            self.assertEqual(self.request("/api/settings")[1]["settings"]["timeout"], 0)
+            for value in (900, 0, 60, 7200):
+                code, response = self.request("/api/settings", {"timeout": value})
+                self.assertEqual(code, 200, response)
+                self.assertEqual(response["settings"]["timeout"], value)
+                self.assertEqual(self.app.load_cfg()["timeout"], value)
+                self.assertEqual(self.app.ORCH.cfg["timeout"], value)
+            for invalid in (False, 1, 59, -1, None):
+                self.assertEqual(self.request("/api/settings", {"timeout": invalid})[0], 400)
+
     def test_token_and_index(self):
         self.assertEqual(self.request("/api/jobs", token=False)[0], 403)
         code, page = self.request("/", token=False)

@@ -1858,7 +1858,7 @@ $("#setSave").onclick = async () => {
     if (cb.checked !== !!before.agents[cb.dataset.k]?.[cb.dataset.f])
       agentsBody[cb.dataset.k] = Object.assign(agentsBody[cb.dataset.k] || {}, {[cb.dataset.f]: cb.checked});
   });
-  const all = {default_mode: $("#setMode").value, gemini_backend: $("#setGemini").value, timeout: +$("#setTimeout").value, port: +$("#setPort").value,
+  const all = {default_mode: $("#setMode").value, gemini_backend: $("#setGemini").value, timeout: $("#setTimeout").valueAsNumber, port: +$("#setPort").value,
                browser: $("#setBrowser").value, auto_exit: $("#setAutoExit").checked};
   const body = Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== before[k]));
   if (Object.keys(agentsBody).length) body.agents = agentsBody;
