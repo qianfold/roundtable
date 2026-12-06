@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 from agents import (
-    AgentCancelled, AgentError, AgentTimeout, ConversationSessions, DeepSeekToolOnlyReply,
+    AgentCancelled, AgentError, AgentTimeout, ConversationSessions, DeepSeekToolOnlyReply, GeminiQuotaExhausted,
     RunHandle, is_deepseek_tool_only, session_title,
 )
 import debate_tie_flow
@@ -250,11 +250,20 @@ class IsolationBaselineRequired(ValueError):
         self.baseline = baseline
 
 
+def _decision_result(questions, name):
+    by_question = {}
+    for key, question in questions:
+        by_question.setdefault(question, []).append("圆桌" if key == "system" else name(key))
+    lines = [f"• {'、'.join(names)}：{question}" for question, names in by_question.items()]
+    return "needs_input", "待你决定\n" + "\n".join(lines)
+
+
 class Job:
     """网页里的一个对话。可以接着问多轮；各家智能体在这个对话里各自有固定会话（sessions）。"""
     FIELDS = ("id", "mode", "prompt", "targets", "files", "opts", "events", "state",
               "created", "title", "pinned", "sessions", "turns", "turn_prompt", "stats", "archive_ws",
-              "archive_legacy", "agent_state", "board", "kept_dirs", "attachment_sources", "summary_pending")
+              "archive_legacy", "agent_state", "board", "kept_dirs", "attachment_sources", "summary_pending",
+              "review_context")
 
     def __init__(self, mode, prompt, targets, files, opts, store_dir=None):
         self.id = uuid.uuid4().hex  # 32 位：碰撞概率可以忽略
@@ -275,6 +284,9 @@ class Job:
         self.agent_state: dict = {}  # agent -> {"state", "since", "started", "note"}：这一轮每家走到哪一步
         self.board: list = []        # 分工的任务卡片：[{id, agent, task, files, state, turn, prompt}]
         self.summary_pending = False  # 这一轮普通分工已补齐任务卡，仍欠主持人的只读汇总
+        self.review_context = {}  # 当前互审阶段原始要求，各审查席共用
+        self._review_retry = None  # 单席补审期间绑定原始 start，不修改原有事件
+        self._continued_review = None  # 本次续接的原稿位置；作者开始修订时随 start 持久化
         self.kept_dirs: list = []    # 各轮留在磁盘上的工作目录 [{turn, path}]（整场会议的，不随每轮的选项替换）
         self.attachment_sources = []  # 用户历次选定的本机文件/目录，只用于操作历史芯片
         self._live_dirs: list = []   # 本轮尚未完成回收判定的目录，读写均持 self.lock。
@@ -393,6 +405,12 @@ class Job:
                                evidence=tie.get("evidence", "") + "\n" + message)
             job.recovered = True
             job._append_event_locked("system", "info", message)
+        elif (job.state == "running" and job.mode == "review" and job.targets and job.events
+              and job.events[-1].get("kind") == "output" and "review_card" in job.events[-1]
+              and (stage := job._review_stage_locked())):
+            job.state, message = job._review_result_locked(stage, str)
+            job.recovered = True
+            job._append_event_locked("system", "info", message)
         elif job.state == "running" and job.events and job.events[-1].get("card_summary"):
             # 输出已持久化、末条状态尚未落盘时停服：这份汇总已经交付。
             job.state = "done"
@@ -461,9 +479,17 @@ class Job:
         self.events.append({"i": len(self.events), "agent": agent, "kind": kind,
                             "title": title, "text": text, "ts": time.time()})
 
-    def emit(self, agent, kind, text, title="", *, session_id=None, card_id=None, card_summary=False, zip_uploads=None):
+    def emit(self, agent, kind, text, title="", *, session_id=None, card_id=None, card_summary=False, zip_uploads=None,
+             quota=None):
         with self.lock:
             self._append_event_locked(agent, kind, text, title)
+            if self._review_retry and self._review_retry["agent"] == agent:
+                self.events[-1]["review_card"] = self._review_retry["event"]
+            if (self._continued_review and kind == "start"
+                    and title.partition(" · ")[0] == f"第 {self._continued_review['round']} 轮修改"):
+                self.events[-1]["continued_review"] = self._continued_review
+            if quota is not None:
+                self.events[-1].update(quota_exhausted=True, quota_reset_at=quota.reset_at)
             if zip_uploads is not None:
                 self.events[-1]["zip_uploads"] = zip_uploads
             if session_id is not None:
@@ -480,7 +506,7 @@ class Job:
                 self.summary_pending = False
         self.save()
 
-    def set_agent_state(self, agent, state, note=""):
+    def set_agent_state(self, agent, state, note="", *, quota=None):
         """每家的状态：queued 排队 / starting 启动中 / running 运行中 / done 完成 / failed 失败 /
         timeout 超时 / cancelled 已取消 / abandoned 已放弃（Gemini 停不下来，结果忽略）。"""
         now = time.time()
@@ -492,6 +518,8 @@ class Job:
             started = now if new_run or not cur.get("started") else cur["started"]
             self.agent_state[agent] = {"state": state, "since": now, "started": started, "note": note,
                                        "turn": self.turns}
+            if quota is not None:
+                self.agent_state[agent].update(quota_exhausted=True, quota_reset_at=quota.reset_at)
 
     def finish(self, state, kind, msg):
         """终态和结束消息在同一把锁里写入：网页看到终态时，结束消息一定已经在事件里。
@@ -503,6 +531,8 @@ class Job:
                 self.kept_dirs = self._kept_with_dirs_locked(self._live_dirs)
                 self._live_dirs.clear()
             self._append_event_locked("system", kind, msg)
+            self._review_retry = None
+            self._continued_review = None
             self.state = state
         self.save()
         return True
@@ -544,6 +574,7 @@ class Job:
             "updated": self.events[-1]["ts"] if self.events else self.created,
             "save_failed": self.save_failed,
             "pending_review": self._pending_review_locked(),
+            "retryable_reviews": self._retryable_reviews_locked(),
             "summary_pending": self.summary_pending,
             "pending_directory_check": bool(self.mode == "collab" and self.state == "partial" and self.events
                                             and self.events[-1].get("agent") == "system"
@@ -556,6 +587,58 @@ class Job:
                 "models": dict(self.opts.get("models") or {}), "roles": dict(self.opts.get("roles") or {}),
             }
         return data
+
+    def _review_stage_locked(self):
+        """Reconstruct the latest review of the current draft, including older saves without card IDs."""
+        author = self.opts.get("lead") if self.opts.get("lead") in self.targets else self.targets[0]
+        draft = None
+        for event in reversed(self.events):
+            if event["kind"] == "user":
+                break
+            if event["agent"] != author or event["kind"] not in ("start", "output"):
+                continue
+            phase = event.get("title", "").partition(" · ")[0]
+            revision = re.fullmatch(r"第 (\d+) 轮修改", phase)
+            if phase == "初稿" or revision:
+                if event["kind"] == "output":
+                    draft = event
+                    round_no = int(revision[1]) + 1 if revision else 1
+                break
+        if not draft:
+            return None
+        title = f"第 {round_no} 轮审查"
+        starts, outputs = {}, {}
+        for event in self.events[draft["i"] + 1:]:
+            key = event["agent"]
+            if key not in self.targets or key == author or event.get("title", "").partition(" · ")[0] != title:
+                continue
+            if event["kind"] == "start" and "review_card" not in event:
+                starts.setdefault(key, event)
+            elif event["kind"] == "output" and event.get("text", "").strip():
+                outputs[key] = event["text"]
+        return round_no, draft, starts, outputs
+
+    def _retryable_reviews_locked(self):
+        if self.mode != "review" or self.state == "running" or not self.targets:
+            return []
+        stage = self._review_stage_locked()
+        if not stage:
+            return []
+        round_no, _, starts, outputs = stage
+        return [{"turn": self.turns, "round": round_no, "event": start["i"], "agent": key}
+                for key, start in starts.items() if key not in outputs]
+
+    def _review_result_locked(self, stage, name):
+        round_no, draft, _, reviews = stage
+        missing = [k for k in self.targets if k != draft["agent"] and k not in reviews]
+        if missing:
+            return "partial", "已补回审查；尚缺以下席位的意见：" + "、".join(name(k) for k in missing)
+        questions = [(k, q) for k, v in reviews.items() if (q := user_decision_question(v))]
+        if questions:
+            return _decision_result(questions, name)
+        if all(parse_verdict(v) == "通过" for v in reviews.values()):
+            return "done", f"第 {round_no} 轮审查已补齐，审查者全部通过"
+        return "needs_input", f"第 {round_no} 轮审查已补齐。请查看原卡意见后决定如何继续。"
 
     def _pending_review_locked(self):
         """互审跑满轮数、最后的修订还没人复审、而且中途没有任何成员失败过：界面显示“待复审”而不是“部分失败”。
@@ -878,6 +961,111 @@ class Orchestrator:
             msg = SHUTDOWN_MSG
         job.finish(state, "error" if state == "error" else "info", msg)
 
+    def retry_review(self, job_id, key, turn, event):
+        """Retry the selected card without advancing the workflow or starting a new conversation turn."""
+        with self._get_lock():
+            if getattr(self, "closing", False):
+                raise ValueError("服务正在关闭")
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise ValueError("对话不存在")
+            with job.lock:
+                if job.deleted:
+                    raise ValueError("对话不存在")
+                if job.state == "running":
+                    raise ValueError("这个对话还在跑")
+                card = next((c for c in job._retryable_reviews_locked()
+                             if c["agent"] == key and c["turn"] == turn and c["event"] == event), None)
+                if not card or key not in self.agents:
+                    raise ValueError("此审查卡已交稿、已过期或无法重试")
+                _, draft, starts, _ = job._review_stage_locked()
+                # 旧会议没有额外的模型字段。原卡标题最后一段来自当次实际派发的模型。
+                model = starts[key]["title"].rpartition(" · ")[2]
+                if " · " not in starts[key]["title"]:
+                    model = (job.opts.get("models") or {}).get(key)
+                old_state = job.state
+                job.state = "running"
+                job.handle = RunHandle()
+                job._review_retry = card
+                job._thread = threading.Thread(target=self._run_review_retry, args=(job, card, draft, model), daemon=True)
+            try:
+                job._thread.start()
+            except RuntimeError:
+                with job.lock:
+                    job._review_retry = None
+                    job.state = old_state
+                raise
+        return job
+
+    def _run_review_retry(self, job, card, draft, model):
+        key, round_no = card["agent"], card["round"]
+        try:
+            context = job.review_context
+            if context.get("turn") == card["turn"] and context.get("round") == round_no:
+                prompt = context["prompt"]
+            else:
+                # 老记录从本轮作者原文和历史附件设置还原；不会选到上一轮或其他审查者的意见。
+                docdir = os.path.join(job.archive_ws or self.workspace, ".roundtable", job.id, f"t{job.turns}")
+                path = os.path.join(docdir, f"r{round_no - 1}_{draft['agent']}.md")
+                prompt = self._review_prompt(self._task_text(job), draft["agent"], draft["text"],
+                                             path if os.path.isfile(path) else None)
+            result = self.ask(job, key, prompt, f"第 {round_no} 轮审查", False, model_override=model)
+            if result is None:
+                state, msg = "partial", f"{self.name(key)} 的审查未交回，可在原卡重试"
+            else:
+                self._save_round_doc(job, round_no, key, result)
+                with job.lock:
+                    state, msg = job._review_result_locked(job._review_stage_locked(), self.name)
+        except AgentCancelled:
+            state, msg = "cancelled", SHUTDOWN_MSG if getattr(self, "closing", False) else "已取消补审"
+        except Exception as exc:
+            state, msg = "partial", f"单席补审出错：{exc}"
+        job.finish(state, "error" if state == "partial" else "info", msg)
+
+    def resume_review(self, job_id, turn, round_no, draft_event):
+        """Continue a paused review from confirmed results for this exact author draft."""
+        checkpoint = {"turn": turn, "round": round_no, "draft_event": draft_event}
+        with self._get_lock():
+            if getattr(self, "closing", False):
+                raise ValueError("服务正在关闭")
+            job = self.jobs.get(job_id)
+            if job is None:
+                raise ValueError("对话不存在")
+            with job.lock:
+                if job.deleted:
+                    raise ValueError("对话不存在")
+                if job.mode != "review" or turn != job.turns or not job.targets:
+                    raise ValueError("互审轮次已改变")
+                if job._continued_review == checkpoint or any(
+                        e.get("continued_review") == checkpoint for e in reversed(job.events)):
+                    return job  # 已派发的作者修订可安全重放请求，包括服务重启之后。
+                if job.state not in ("cancelled", "interrupted", "partial", "needs_input"):
+                    raise ValueError("当前状态无法续接互审")
+                stage = job._review_stage_locked()
+                if not stage or stage[0] != round_no or stage[1]["i"] != draft_event or round_no > configured_rounds(job.opts):
+                    raise ValueError("指定作者稿已过期或修订已经开始")
+                _, draft, starts, reviews = stage
+                reviewers = set(job.targets) - {draft["agent"]}
+                if not reviewers or set(starts) != reviewers or set(reviews) != reviewers:
+                    raise ValueError("原审查稿尚未收齐")
+                verdicts = {parse_verdict(v) for v in reviews.values()}
+                if ("需要修改" not in verdicts or "待确认" in verdicts
+                        or any(user_decision_question(v) for v in [draft["text"], *reviews.values()])):
+                    raise ValueError("现有审查结论无法直接交给作者修订")
+                previous = job.state
+                job.handle = RunHandle()
+                job.state = "running"
+                job._continued_review = checkpoint
+                job._thread = threading.Thread(target=self._run, args=(job,), kwargs={"review_stage": stage}, daemon=True)
+            try:
+                job._thread.start()
+            except RuntimeError:
+                with job.lock:
+                    job._continued_review = None
+                    job.state = previous
+                raise
+        return job
+
     def cancel(self, job_id):
         """停止对话。对话不存在返回 False；存在就返回 True（正在跑才真的取消，已结束的保持原样）。"""
         with self._get_lock():
@@ -981,6 +1169,7 @@ class Orchestrator:
                         job.turn_prompt = prompt
                         job.turns += 1
                         job.summary_pending = False
+                        job.review_context = {}
                         job.agent_state = {}   # 新的一轮：每家的状态从头算
             else:
                 job = Job(mode, prompt, unique_targets, files_copy, opts_copy, getattr(self, "store_dir", None))
@@ -1035,14 +1224,14 @@ class Orchestrator:
             pass
         return [j.id for j in jobs]
 
-    def _run(self, job: Job):
+    def _run(self, job: Job, *, review_stage=None):
         try:
             handler = {"direct": self._direct, "collab": self._collab, "review": self._review,
                        "debate": self._debate, "pipeline": self._pipeline}[job.mode]
             with prepare_zip_materials(job, self.workspace) as material_dirs:
                 job._zip_material_dirs = material_dirs
                 try:
-                    res = handler(job)
+                    res = self._review(job, reviewed=review_stage) if review_stage else handler(job)
                 finally:
                     job._zip_material_dirs = None
             if job.handle.cancelled:
@@ -1109,11 +1298,12 @@ class Orchestrator:
         elif not job.opts.get("decision_context"):
             t = f"【用户本轮原话】\n{t}"
         if job.files:
-            t += "\n\n相关文件（已放在工作目录）：\n" + "\n".join(f"- {f}" for f in job.files)
+            t += ("\n\n用户上传的文件（请直接按绝对路径读取）：\n"
+                  + "\n".join(f"- 文件：{os.path.abspath(os.path.join(self.workspace, f))}" for f in job.files))
         paths = job.opts.get("paths") or []
         if paths:
             t += ("\n\n用户指定的本机路径（请直接到这些位置读取；文件夹请自己浏览里面的内容）：\n"
-                  + "\n".join(f"- {p}{'（文件夹）' if os.path.isdir(p) else ''}" for p in paths))
+                  + "\n".join(f"- {'文件夹' if os.path.isdir(p) else '文件'}：{p}" for p in paths))
         if job.mode == "debate" or not job.opts.get("write"):
             # 只读 ≠ 不能读：有的模型看到“只读沙箱”就不去试，直接说读不到
             t += ("\n\n（这一轮只读。可查阅本轮工作区和用户明确选择的文件或文件夹。"
@@ -1225,7 +1415,7 @@ class Orchestrator:
                 "提到的附件都在工作目录里。请在这些基础上接着做，不用从头再来）\n\n"
                 + "\n\n".join(reversed(body)) + "\n\n【现在的任务】\n")
 
-    def ask(self, job, key, prompt, title, write=None, dirs=None, *, card_id=None, card_summary=False):
+    def ask(self, job, key, prompt, title, write=None, dirs=None, *, card_id=None, card_summary=False, model_override=None):
         if job.handle.cancelled:
             raise AgentCancelled("已取消")
         tie_verification = isinstance(prompt, debate_tie_flow.VerificationPrompt)
@@ -1233,7 +1423,7 @@ class Orchestrator:
         agent = self.agents[key]
         deepseek_opening = getattr(prompt, "deepseek_debate_opening", False)
         deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
-        model = (job.opts.get("models") or {}).get(key) or agent.default_model()
+        model = model_override or (job.opts.get("models") or {}).get(key) or agent.default_model()
         with job.lock:
             events = [] if card_summary else _history_events(job.events)
         users = [e["i"] for e in events if e["kind"] == "user"]
@@ -1381,6 +1571,10 @@ class Orchestrator:
                 job.set_agent_state(key, "cancelled")
                 job.emit(key, "error", "已取消", title)
                 raise AgentCancelled("已取消") from e
+            if isinstance(e, GeminiQuotaExhausted):
+                job.set_agent_state(key, "failed", str(e), quota=e)
+                job.emit(key, "error", str(e), title, quota=e)
+                return None
             if isinstance(e, DeepSeekToolOnlyReply):
                 if e.checkpoint:
                     job.emit(key, "notice", f"未交最终答复。阶段结论：{e.checkpoint}", title)
@@ -1416,7 +1610,7 @@ class Orchestrator:
         if job.handle.cancelled and not (gemini_final and out.strip()):
             job.set_agent_state(key, "cancelled")
             raise AgentCancelled("已取消")
-        if (card_id is not None or card_summary) and not (isinstance(out, str) and out.strip()):
+        if (card_id is not None or card_summary or job._review_retry) and not (isinstance(out, str) and out.strip()):
             job.set_agent_state(key, "failed", "没有返回正文")
             job.emit(key, "error", "没有返回正文，需要重新执行本步", title)
             return None
@@ -1472,11 +1666,7 @@ class Orchestrator:
     def _needs_user_decision(self, job, questions):
         if job.handle.cancelled:
             raise AgentCancelled("已取消")
-        by_question = {}
-        for key, question in questions:
-            by_question.setdefault(question, []).append("圆桌" if key == "system" else self.name(key))
-        lines = [f"• {'、'.join(names)}：{question}" for question, names in by_question.items()]
-        return "needs_input", "待你决定\n" + "\n".join(lines)
+        return _decision_result(questions, self.name)
 
     # ---------- 模式一：直接下达 ----------
     def _direct(self, job):
@@ -3490,7 +3680,15 @@ class Orchestrator:
             return "partial", f"{stop_reason} 有成员失败：{names}"
         return "done", stop_reason
 
-    def _review(self, job):
+    def _review_prompt(self, task, author, work, work_path):
+        work_ref = f"\n（成果全文已保存至：{work_path}，如上方有截断请直接读取该文件）" if work_path else ""
+        return (f"原始任务：\n{task}\n\n{self.name(author)} 的成果说明：\n{clip(work) if work_path else work}{work_ref}\n\n"
+                "请你作为审查者：检查工作目录里的实际文件和上面的说明，找出错误、遗漏、风险和不清楚的地方，"
+                "并提出具体问题。不要修改文件。按严重程度列出，每条给出位置和建议。"
+                "最后单独一行写结论，二选一：“结论：通过”（没有任何需要修改的地方）或“结论：需要修改”。"
+                f"\n{DECISION_INSTRUCTION}")
+
+    def _review(self, job, *, reviewed=None):
         targets = list(dict.fromkeys(job.targets))
         if not targets:
             return "error", "没有可执行的智能体"
@@ -3503,39 +3701,50 @@ class Orchestrator:
         rounds = configured_rounds(job.opts)
         task = self._task_text(job)
 
-        work = self.ask(job, author,
-                        f"任务：\n{task}\n\n请完成它，并说明你的思路和改动的文件。\n{DECISION_INSTRUCTION}", "初稿")
+        if reviewed:
+            first_round, draft, _, saved_reviews = reviewed
+            work = draft["text"]
+        else:
+            first_round, saved_reviews = 1, None
+            work = self.ask(job, author,
+                            f"任务：\n{task}\n\n请完成它，并说明你的思路和改动的文件。\n{DECISION_INSTRUCTION}", "初稿")
         if job.handle.cancelled:
             raise AgentCancelled("已取消")
         if work is None:
             return "error", f"作者（{self.name(author)}）初稿失败"
 
-        work_path = self._save_round_doc(job, 0, author, work)
+        work_path = self._save_round_doc(job, first_round - 1, author, work)
         question = user_decision_question(work)
         if question:
             return self._needs_user_decision(job, [(author, question)])
         ever_failed: list[str] = []
+        if first_round > 1:
+            with job.lock:
+                recent = next(e["i"] for e in reversed(job.events) if e["kind"] == "user")
+                submitted = {(e["agent"], e["title"].partition(" · ")[0]) for e in job.events[recent:]
+                             if e["kind"] == "output" and e.get("text", "").strip()}
+            ever_failed = [k for k in reviewers if any((k, f"第 {r} 轮审查") not in submitted for r in range(1, first_round))]
 
-        for r in range(1, rounds + 1):
+        for r in range(first_round, rounds + 1):
             if job.handle.cancelled:
                 raise AgentCancelled("已取消")
             work_ref = f"\n（成果全文已保存至：{work_path}，如上方有截断请直接读取该文件）" if work_path else ""
-            reviews = self.parallel(job, [
-                (k, f"原始任务：\n{task}\n\n{self.name(author)} 的成果说明：\n{clip(work)}{work_ref}\n\n"
-                    "请你作为审查者：检查工作目录里的实际文件和上面的说明，找出错误、遗漏、风险和不清楚的地方，"
-                    "并提出具体问题。不要修改文件。按严重程度列出，每条给出位置和建议。"
-                    "最后单独一行写结论，二选一：“结论：通过”（没有任何需要修改的地方）或“结论：需要修改”。"
-                    f"\n{DECISION_INSTRUCTION}", f"第 {r} 轮审查")
-                for k in reviewers
-            ], write=False)
+            if r == first_round and saved_reviews is not None:
+                reviews = saved_reviews
+            else:
+                review_prompt = self._review_prompt(task, author, work, work_path)
+                with job.lock:
+                    job.review_context = {"turn": job.turns, "round": r, "prompt": review_prompt}
+                reviews = self.parallel(job, [(k, review_prompt, f"第 {r} 轮审查") for k in reviewers], write=False)
             if job.handle.cancelled:
                 raise AgentCancelled("已取消")
 
             failed_reviewers = [k for k in reviewers if reviews.get(k) is None]
+            quota_failed = any(job.agent_state.get(k, {}).get("quota_exhausted") for k in failed_reviewers)
             for k in failed_reviewers:
                 if k not in ever_failed:
                     ever_failed.append(k)
-            if len(failed_reviewers) == len(reviewers):
+            if len(failed_reviewers) == len(reviewers) and not quota_failed:
                 failed_names = "、".join(self.name(k) for k in failed_reviewers)
                 return "partial", f"第 {r} 轮所有审查者均失败（{failed_names}），已停止修订"
 
@@ -3555,6 +3764,8 @@ class Orchestrator:
                         questions.append((k, question))
                     path_note = f"（全文已保存至：{rev_path}，如上方有截断请直接读取该文件）\n" if rev_path else ""
                     fb_parts.append(f"### {self.name(k)} 的意见（结论：{verdicts[k]}）\n{path_note}{clip(v, 6000)}")
+            if quota_failed:
+                return "partial", f"第 {r} 轮审查因额度耗尽暂停。已保留交稿，可在原卡单独重试。"
             if questions:
                 return self._needs_user_decision(job, questions)
             fb = "\n\n".join(fb_parts)

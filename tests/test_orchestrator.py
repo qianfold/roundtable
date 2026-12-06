@@ -72,6 +72,25 @@ class SelectedFileScope(unittest.TestCase):
         self.engine.agents["a"].ask.side_effect = side_effect
         return self.engine.ask(self.job, "a", self.engine._task_text(self.job), "测试")
 
+    def test_readonly_debate_supplies_literal_attachment_paths_to_the_seat(self):
+        reference = self.workspace.parent / "带空格的 参考目录"
+        reference.mkdir()
+        upload = self.workspace / "uploads" / "sample 添付.pdf"
+        upload.parent.mkdir()
+        upload.touch()
+        self.job.mode = "debate"
+        self.job.opts.update(write=False, paths=[str(reference)])
+        self.job.files = ["uploads/" + upload.name]
+
+        self.engine.agents["a"].ask.return_value = "完成"
+        self.assertEqual(self.ask(None), "完成")
+        args, kwargs = self.engine.agents["a"].ask.call_args
+        self.assertFalse(args[2])  # write
+        self.assertEqual(kwargs["extra_dirs"], [str(reference)])
+        for body in (args[0], kwargs["fresh_prompt"]):
+            self.assertIn("- 文件夹：" + str(reference), body.splitlines())
+            self.assertIn("- 文件：" + str(upload), body.splitlines())
+
     def test_only_changed_selection_is_copied_back(self):
         self.assertEqual(self.ask(self.change), str(self.selected))
         self.assertEqual(self.selected.read_text(), "new")

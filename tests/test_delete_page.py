@@ -38,7 +38,7 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_layout_overflow", "ui_markdown", "ui_verdict_steps", "ui_failed_worktree", "ui_card_summary", "ui_compare_views", "ui_dialogs", "ui_inline_rename",
          "ui_answer_timeout", "ui_dialog_queue", "ui_dialog_focus", "ui_drawer_left", "ui_drawer_right", "ui_title_en",
          "ui_column_scroll", "ui_member_notices", "ui_legacy_card_owner", "ui_muted_contrast", "ui_composer_fit", "ui_login", "ui_file_chips", "ui_chip_scope",
-         "ui_interrupted_agent_clock", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
+         "ui_interrupted_agent_clock", "ui_quota_review", "ui_quota_review_en", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved"]
 BOOT = r"""
 <script>
@@ -51,6 +51,12 @@ const fixture = (() => {
   const decisionQuestion = "选择哪个方案？保留原文：完成。";
   const job = {id:"abc", title:"synthetic", mode:"direct",
                state:scenario.startsWith("stop_") || scenario==="poll_missing" ? "running" : "done", turns:1, created:1};
+  const quotaReview = scenario.startsWith("ui_quota_review"), resetAt = 1894699281;
+  const reviewTitle = "第 1 轮审查 · gemini-4-neon-xhigh";
+  const quotaText = "Gemini 个人额度已用尽（HTTP 429）。预计重置时间为 2030-01-15 18:21:21（本地时间）。";
+  if (quotaReview) Object.assign(job, {mode:"review",state:"partial",turns:2,targets:["claude","antigravity","codex"],
+    agent_state:{antigravity:{state:"failed",turn:2,quota_reset_at:resetAt,note:quotaText}},
+    retryable_reviews:[{agent:"antigravity",turn:2,round:1,event:4}]});
   if (scenario==="ui_title_en") job.title = "完成 · 设置 · 测试";
   const other = {...job, id:"def", title:"other"};
   const tieCase = scenario.startsWith("ui_tie_");
@@ -141,6 +147,13 @@ const fixture = (() => {
     try {
       if (opts.method === "POST") {
         calls++;
+        if (quotaReview && path==="/api/job/abc/retry-review") {
+          submitted = JSON.parse(opts.body);
+          await hold;
+          job.retryable_reviews = [];
+          job.agent_state.antigravity = {turn:2,state:"done"};
+          return Response.json({ok:true});
+        }
         if (tieCase && path==="/api/job/abc/resolve-tie") {
           submitted = JSON.parse(opts.body);
           await hold;
@@ -256,7 +269,19 @@ const fixture = (() => {
         {agent:"system",kind:"info",text:"第 2 轮反驳后，全体明确同意同一份表决稿 T1-R2-codex，结束辩论。",ts:1},
         {agent:"system",kind:"info",text:"已达到设定的 17 轮反驳上限，未取得全体对同一稿的明确同意。",ts:1},
         {agent:"system",kind:"info",text:"待你决定\n"+decisionQuestion,ts:2});
-      if (scenario.startsWith("ui_")) events.push(...uiEvents());
+      if (quotaReview) {
+        events.push({i:1,agent:"antigravity",kind:"output",title:reviewTitle,text:"previous-round",ts:1},
+          {i:2,agent:"user",kind:"user",text:"check revised draft",ts:2},
+          {i:3,agent:"claude",kind:"output",title:"初稿",text:"original draft",ts:3},
+          {i:4,agent:"antigravity",kind:"start",title:reviewTitle,text:"",ts:4},
+          {i:5,agent:"codex",kind:"output",title:"第 1 轮审查",text:"peer result",ts:5},
+          {i:6,agent:"antigravity",kind:"error",title:reviewTitle,text:quotaText,quota_reset_at:resetAt,ts:6});
+        if (!job.retryable_reviews.length) events.push(
+          {i:7,agent:"antigravity",kind:"start",title:reviewTitle,text:"",review_card:4,ts:7},
+          {i:8,agent:"antigravity",kind:"notice",title:reviewTitle,text:"retry notice",review_card:4,ts:8},
+          {i:9,agent:"antigravity",kind:"output",title:reviewTitle+"（5 秒）",text:"recovered review\n结论：通过",review_card:4,ts:9},
+          {i:10,agent:"system",kind:"info",text:"第 1 轮审查已补齐。请查看原卡意见后决定如何继续。",ts:10});
+      } else if (scenario.startsWith("ui_")) events.push(...uiEvents());
       if (job.turns === 2 && path === "/api/job/abc" && job.state === "done")
         events.push({agent:"system",kind:"end",text:terminalMessage,ts:2});
       if (job.state==="cancelled") events.push({agent:"system",kind:"end",text:terminalMessage,ts:2});
@@ -295,6 +320,28 @@ const fixture = (() => {
   }
   async function uiCase(){
     const el = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+    if (quotaReview) {
+      const button = () => el("#feed [data-retry-review]"), slot = "#feed .ev[data-review-card='4']";
+      const en = scenario.endsWith("_en");
+      const ready = !!button() && el("#agentBar time")?.dateTime === new Date(resetAt*1000).toISOString()
+        && el(slot)?.innerText.includes(en ? "Estimated reset" : "预计重置")
+        && button().textContent === (en ? "Retry this review" : "重试该席审查");
+      if (!ready) return {scenario,passed:false,ready};
+      button().click(); button()?.click();
+      const disabled = button()?.disabled;
+      row(other.id).click();
+      await until(()=>cur===other.id,1000);
+      release();
+      await until(()=>pending===0,1000);
+      const scoped = cur===other.id && calls===1 && submitted?.agent==="antigravity" && submitted?.turn===2 && submitted?.event===4;
+      row(job.id).click();
+      const recovered = await until(()=>el(slot+" .md-body")?.textContent.includes("recovered review"),1500);
+      const cards = all("#feed .ev.output").map(e=>e.querySelector(".md-body").innerText.trim());
+      const exact = all(slot).length===1 && cards.length===4 && cards[0]==="previous-round" && cards[1]==="original draft"
+        && cards[2].startsWith("recovered review") && cards[3]==="peer result" && !button() && !el("#feed .ev.start");
+      const summary = el("#feed").textContent.includes(en ? "Round 1 review is complete." : "第 1 轮审查已补齐。");
+      return {scenario,passed:!!(ready && disabled && scoped && recovered && exact && summary && !uncaught),ready,disabled,scoped,recovered,exact,summary,uncaught};
+    }
     if (tieCase) {
       const action = scenario.slice("ui_tie_".length);
       const panel = el("#tieDecision"), choose = '[data-tie="select"]';
@@ -1012,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif url.path == "/case" and url.query in CASES:
             html = PAGE.read_text(encoding="utf-8").replace("</head>", BOOT + "</head>")
-            if url.query in ("decision_resume_en", "ui_title_en"):
+            if url.query in ("decision_resume_en", "ui_title_en", "ui_quota_review_en"):
                 html = html.replace("__ROUNDTABLE_LANG__", "en")
             html = html.replace("</body>", "<script>window.fixtureRun=fixture.run;</script></body>")
         else:

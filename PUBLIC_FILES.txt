@@ -80,11 +80,13 @@ tests/test_debate_ties.py
 tests/test_delete_page.py
 tests/test_draft_text.py
 tests/test_full_version.py
+tests/test_gemini_quota.py
 tests/test_launch_codex.py
 tests/test_native_host.py
 tests/test_orchestrator.py
 tests/test_prepare_source.py
 tests/test_review_regressions.py
+tests/test_review_retry.py
 tests/test_server.py
 tests/test_tie_flow.py
 tests/test_zip_materials.py

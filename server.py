@@ -1027,6 +1027,24 @@ class H(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._json({"error": str(e)}, 404 if str(e) == "对话不存在" else 409)
             self._json({"job": job.summary()})
+        elif re.fullmatch(r"/api/job/[0-9a-f]+/resume-review", u.path):
+            turn, round_no, event = body.get("turn"), body.get("round"), body.get("draft_event")
+            if type(turn) is not int or turn < 1 or type(round_no) is not int or round_no < 1 or type(event) is not int or event < 0:
+                raise RequestError("请指定互审轮次、审查轮数和原作者稿编号")
+            try:
+                job = ORCH.resume_review(u.path.split("/")[3], turn, round_no, event)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 404 if str(e) == "对话不存在" else 409)
+            self._json({"job": job.summary()})
+        elif re.fullmatch(r"/api/job/[0-9a-f]+/retry-review", u.path):
+            key, turn, event = body.get("agent"), body.get("turn"), body.get("event")
+            if not isinstance(key, str) or type(turn) is not int or turn < 1 or type(event) is not int or event < 0:
+                raise RequestError("请指定审查席位、轮次和原卡编号")
+            try:
+                job = ORCH.retry_review(u.path.split("/")[3], key, turn, event)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 404 if str(e) == "对话不存在" else 409)
+            self._json({"job": job.summary()})
         elif re.fullmatch(r"/api/job/[0-9a-f]+/retry", u.path):
             # 直接模式：只让失败的那一家再答一次
             key = body.get("agent")

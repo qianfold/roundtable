@@ -267,11 +267,11 @@ class AntigravityNoResend(unittest.TestCase):
                 self.assertEqual(self.sent(agent), ["send-message"])
 
     @staticmethod
-    def forwarded(body, sender="system"):
+    def forwarded(body, sender="system", priority="HIGH"):
         content = ("The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
                    "It is provided by the system as important information to pay attention to.\n\n"
                    "<SYSTEM_MESSAGE>\n[Message] timestamp=2025-01-01T01:02:03Z "
-                   f"sender={sender} priority=MESSAGE_PRIORITY_HIGH content={body}\n</SYSTEM_MESSAGE>")
+                   f"sender={sender} priority=MESSAGE_PRIORITY_{priority} content={body}\n</SYSTEM_MESSAGE>")
         return {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "status": "DONE", "content": content}
 
     @staticmethod
@@ -290,6 +290,22 @@ class AntigravityNoResend(unittest.TestCase):
             explicit = f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"
             return [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": explicit}, self.reply("本轮")]
         self.assertEqual(self.followup(steps), "本轮")
+
+    def test_service_restart_notice_preserves_review_and_next_request_boundary(self):
+        message = ("[Notice] All your subagents and background tasks have been stopped due to server restart. "
+                   "If you want a subagent to continue working, it needs to be revived by sending it a new message. "
+                   "If resuming work, please check on status and restart as needed.")
+        notice = self.forwarded(message, priority="LOW")
+        review = self.reply("结论：通过")
+        for events in ([notice, review], [review, notice], [notice, review, notice]):
+            self.assertEqual(self.followup(lambda sent: [self.forwarded(sent), *events,
+                                                        self.forwarded("下一轮"), self.reply("下一轮答复")]),
+                             "结论：通过")
+        # User-authored or explicitly forwarded text can quote the same notice verbatim.
+        for later in ({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": message},
+                      self.forwarded(message), self.forwarded("另一条请求", priority="LOW")):
+            with self.subTest(later=later), self.assertRaises(AgentTimeout):
+                self.followup(lambda sent: [self.forwarded(sent), notice, later, self.reply("其他答复")])
 
     def clipped_forwarded(self, prefix, sender="system"):
         row = self.forwarded(prefix, sender)
@@ -514,6 +530,39 @@ class CodexResume(unittest.TestCase):
         self.assertNotIn("turn/start", cm.exception.rpc.calls)
         with self.assertRaises(AgentError):
             self.run_codex({"thread/resume": {"sandbox": {"type": "dangerFullAccess"}}}, write=True)
+
+    def test_writable_author_switches_to_fresh_readonly_review(self):
+        script = {"thread/resume": {"sandbox": {"type": "workspaceWrite"}},
+                  "thread/start": dict(self.RO, thread={"id": "T"})}
+        full_review = "本轮要求\n作者原稿\n相关会议记录"
+        context = agents._OPENING.set(("审查说明", full_review))
+        try:
+            out, rpc = self.run_codex(script)
+        finally:
+            agents._OPENING.reset(context)
+        self.assertEqual(out, "hi")
+        self.assertEqual(rpc.calls, ["initialize", "thread/resume", "thread/start", "thread/name/set", "turn/start"])
+        self.assertEqual(rpc.params["thread/start"]["sandbox"], "read-only")
+        self.assertEqual(rpc.params["thread/start"]["approvalPolicy"], "never")
+        turn = rpc.params["turn/start"]
+        self.assertEqual(turn["threadId"], "T")
+        self.assertEqual(turn["sandboxPolicy"], {"type": "readOnly", "networkAccess": False})
+        self.assertEqual(turn["input"][0]["text"], "审查说明\n\n" + full_review)
+
+    def test_readonly_replacement_must_have_new_id_and_confirmed_permissions(self):
+        writable = {"sandbox": {"type": "workspaceWrite"}}
+        for replacement in (dict(self.RO, thread={"id": "old"}), dict(self.RO, thread={}),
+                            dict(writable, thread={"id": "T"}), {"thread": {"id": "T"}},
+                            {"sandbox": {"type": "readOnly", "networkAccess": True}, "thread": {"id": "T"}}):
+            with self.subTest(replacement=replacement), self.assertRaises(AgentError) as cm:
+                self.run_codex({"thread/resume": writable, "thread/start": replacement})
+            self.assertEqual(cm.exception.rpc.calls, ["initialize", "thread/resume", "thread/start"])
+
+    def test_unknown_or_unrestricted_resume_does_not_trigger_readonly_replacement(self):
+        for policy in ({}, {"sandbox": {"type": "dangerFullAccess"}}):
+            with self.subTest(policy=policy), self.assertRaises(AgentError) as cm:
+                self.run_codex({"thread/resume": policy})
+            self.assertEqual(cm.exception.rpc.calls, ["initialize", "thread/resume"])
 
     def test_write_turn_overrides_readonly_thread(self):
         """线程之前以只读加载过（常驻服务里 resume 沿用旧沙箱）：勾了允许改文件时，turn/start 要明确给可写权限。"""

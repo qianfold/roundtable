@@ -1166,17 +1166,25 @@ function avatar(k){ return `<span class="avatar" style="--c:${colors[k] || "var(
 function fmtSecs(s){ s = Math.max(0, Math.floor(s)); const m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
 function addEvent(ev){
   const feed = $("#feed"), sc = feedScroller();
-  // 开始事件在输出到达后移除
-  if (ev.kind !== "start") feed.querySelector(`.ev.start[data-k="${ev.agent}"]`)?.remove();
+  const phase = phaseOf(ev.title);
+  const start = feed.querySelector(`.ev.start[data-k="${CSS.escape(ev.agent)}"]`);
+  const retryCard = Number.isInteger(ev.review_card)
+    ? feed.querySelector(`.ev[data-review-card="${ev.review_card}"][data-k="${CSS.escape(ev.agent)}"]`) : null;
+  // 将失败和补审交回原审查的位置。没有显式标记的旧记录只跟随该席仍在等待的同阶段 start。
+  const previous = ["start", "output", "error"].includes(ev.kind)
+    ? (retryCard || (ev.kind === "error" && start?.dataset.phase === phase && start.hasAttribute("data-review-card") ? start : null))
+    : null;
+  if (ev.kind !== "start" && start !== previous && !(ev.kind === "notice" && start?.hasAttribute("data-review-card"))) start?.remove();
   feed.querySelector(".empty-hint, :scope > p.hint")?.remove();
   const d = document.createElement("div");
   const id = "ev-" + (evIndex++);
-  const phase = phaseOf(ev.title);
   const isAgent = !["user", "system"].includes(ev.agent);
   d.id = id;
   d.className = `ev ${ev.kind} ${ev.agent}`;
   d.dataset.k = ev.agent;
   d.dataset.phase = phase;
+  if (previous) d.dataset.reviewCard = previous.dataset.reviewCard;
+  else if (ev.kind === "start" && Number.isInteger(ev.i) && /^第\s*\d+\s*轮审查$/.test(phase)) d.dataset.reviewCard = ev.i;
   d.style.setProperty("--c", colors[ev.agent] || "var(--system)");
   const time = new Date(ev.ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
   const who = esc(labels[ev.agent] || ev.agent);
@@ -1240,7 +1248,21 @@ function addEvent(ev){
       pendingNotices.delete(ev.agent);
     }
   }
-  if (collapsible) placeOutput(d, phase); else feed.appendChild(d);
+  if (previous) {
+    let history = previous.querySelector(":scope > .review-history");
+    if (previous.classList.contains("error")) {
+      if (!history) {
+        history = document.createElement("details");
+        history.className = "review-history";
+        history.innerHTML = "<summary>此前的审查错误</summary>";
+      }
+      const error = document.createElement("p");
+      error.textContent = previous.querySelector(":scope > .body")?.textContent || "";
+      history.append(error);
+    }
+    if (history) d.append(history);
+    previous.replaceWith(d);
+  } else if (collapsible) placeOutput(d, phase); else feed.appendChild(d);
   if (atBottom) sc.scrollTop = sc.scrollHeight;
   if (ev.kind !== "start") scheduleToc();
 }
@@ -1300,6 +1322,8 @@ function setGroupView(g, v){
   g.classList.toggle("view-cols", v === "cols");
 }
 $("#feed").addEventListener("click", async e => {
+  const retry = e.target.closest("[data-retry-review]");
+  if (retry) { await retryReview(retry); return; }
   const tab = e.target.closest(".grp-tabs button");
   if (tab) { const g = tab.closest(".ev-group"); g.dataset.tab = tab.dataset.tab; refreshGroup(g); return; }
   const chip = e.target.closest(".file-chip");
@@ -1408,6 +1432,44 @@ const AGENT_STATES = {
   interrupted: ["已中断", "muted"],
 };
 let barJob = null;
+const pendingReviewRetries = new Set();
+function reviewRetryKey(id, turn, event){ return `${id}/${turn}/${event}`; }
+function renderReviewRetries(job){
+  const feed = $("#feed");
+  feed.querySelectorAll("[data-retry-review]").forEach(b => b.remove());
+  for (const {agent, turn, event} of job.retryable_reviews || []) {
+    if (!Number.isInteger(event) || turn !== job.turns) continue;
+    const card = feed.querySelector(`.ev[data-review-card="${event}"][data-k="${CSS.escape(agent)}"]`);
+    if (!card || card.classList.contains("output")) continue;
+    if (card.classList.contains("start")) {
+      // 老版本意外退出时可能只留下 start；再次打开应展示可补审的原卡，停止计时。
+      card.classList.replace("start", "error");
+      card.querySelector(".hd").innerHTML = `${avatar(agent)}<span class="who">${esc(labels[agent] || agent)}</span><span class="stage">${esc(card.dataset.phase)}</span>`;
+      const message = document.createElement("div");
+      message.className = "body"; message.textContent = "审查中断，未收到答复。"; card.append(message);
+    }
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "review-retry"; b.dataset.retryReview = event;
+    b.disabled = pendingReviewRetries.has(reviewRetryKey(job.id, turn, event));
+    b.textContent = b.disabled ? "重试中…" : "重试该席审查";
+    card.querySelector(".hd").append(b);
+  }
+}
+async function retryReview(button){
+  const id = cur, turn = activeTurns, event = Number(button.dataset.retryReview);
+  const agent = button.closest(".ev").dataset.k, key = reviewRetryKey(id, turn, event);
+  if (!id || button.disabled || pendingReviewRetries.has(key)) return;
+  pendingReviewRetries.add(key); button.disabled = true; button.textContent = "重试中…";
+  try {
+    await apiJson(`/api/job/${id}/retry-review`, {method:"POST", body:JSON.stringify({agent, turn, event})});
+  } catch (err) {
+    if (cur === id && activeTurns === turn) ui.alert("没法重试：" + err.message);
+  } finally {
+    pendingReviewRetries.delete(key);
+    if (cur === id && activeTurns === turn) openJob(id, turn);
+    loadJobs();
+  }
+}
 function fmtDur(sec){ sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}:${String(s).padStart(2, "0")}` : `${s} 秒`; }
 function renderAgentBar(job){
   const bar = $("#agentBar");
@@ -1422,7 +1484,10 @@ function renderAgentBar(job){
     const state = job.state === "interrupted" && AGENT_STATES[st.state]?.[1] === "run" ? "interrupted" : st.state;
     const [label, cls] = AGENT_STATES[state] || [state, "muted"];
     const active = cls === "run";
+    const reset = new Date(st.quota_reset_at * 1000);
+    const hasReset = typeof st.quota_reset_at === "number" && Number.isFinite(reset.getTime());
     const time = active ? `<span class="ab-time" data-started="${st.started}"></span>`
+      : hasReset ? `<span class="ab-time">预计重置 <time datetime="${reset.toISOString()}">${esc(reset.toLocaleString(window.ROUNDTABLE_LANG, {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit"}))}</time></span>`
       : (st.state === "done" && st.note ? `<span class="ab-time">${esc(st.note)}</span>` : "");
     const retry = canRetry && ["failed", "timeout", "cancelled", "abandoned"].includes(st.state)
       ? `<button type="button" class="ab-retry" data-k="${esc(k)}" title="只让这一家把这一轮再答一次">重试</button>` : "";
@@ -1479,6 +1544,7 @@ async function poll(){
     activeTurns = r.job.turns;
     $("#pollStatus").textContent = "";
     r.events.forEach(addEvent); since += r.events.length;
+    renderReviewRetries(r.job);
     renderAgentBar(r.job); renderBoard(r.job); renderTieDecision(r.job);
     const running = r.job.state === "running";
     $("#stop").disabled = !running;

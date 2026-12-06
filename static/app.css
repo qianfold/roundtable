@@ -254,6 +254,10 @@ button { cursor: pointer; }
   border: 0; background: transparent; color: var(--text-muted); font-size: 12px; padding: 2px 6px; border-radius: 4px;
 }
 .ev .acts button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ev .review-retry { margin-left: auto; border: 0; border-radius: 99px; padding: 3px 10px; color: #fff; background: var(--accent-fill); font-size: 12px; }
+.ev .review-retry:disabled { opacity: .6; }
+.ev .review-history { color: var(--text-muted); font-size: 12px; }
+.ev .review-history summary { cursor: pointer; }
 .ev .body { min-width: 0; max-width: 100%; }
 .ev.collapsed .body { max-height: 160px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
 

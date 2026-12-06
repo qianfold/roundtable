@@ -14,13 +14,16 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -48,6 +51,38 @@ class DeepSeekToolOnlyReply(AgentError):
 
 class AgentTimeout(AgentError):
     """单个成员这次调用超时；不影响其他成员。"""
+
+
+class GeminiQuotaExhausted(AgentError):
+    """A provider-confirmed quota failure for one Antigravity request."""
+
+    def __init__(self, reset_at=None):
+        self.reset_at = reset_at
+        estimate = ("预计重置时间为 " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(reset_at)) + "（本地时间）。"
+                    if reset_at is not None else "Antigravity 未提供预计重置时间。")
+        super().__init__("Gemini 个人额度已用尽（HTTP 429）。" + estimate)
+
+    @classmethod
+    def from_provider(cls, data, reported_at=None):
+        if not re.search(r"\b(?:QUOTA_EXHAUSTED|individual quota reached)\b", data, re.I):
+            return None
+        if not re.search(r"\b(?:429|RESOURCE_EXHAUSTED)\b", data, re.I):
+            return None
+        stamp = re.search(r'"quotaResetTimeStamp"\s*:\s*"([^"]{1,48})"', data, re.I)
+        if stamp:
+            try:
+                reset = datetime.fromisoformat(stamp[1].replace("Z", "+00:00"))
+                if reset.tzinfo is not None:
+                    return cls(reset.timestamp())
+            except (ValueError, OverflowError, OSError):
+                pass
+        delay = re.search(r'(?:Resets in\s+|"(?:quotaResetDelay|retryDelay)"\s*:\s*")'
+                          r'(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?', data, re.I)
+        if reported_at is not None and delay and any(delay.groups()):
+            seconds = sum(float(n or 0) * unit for n, unit in zip(delay.groups(), (3600, 60, 1)))
+            if seconds <= 366 * 86400:
+                return cls(reported_at + seconds)
+        return cls()
 
 
 # Claude 的“读任意文件”工具（tools/docreader_mcp.py，只读）
@@ -1823,6 +1858,8 @@ class CodexAgent(Agent):
 
         tree = _worktree()
         policy = (res or {}).get("sandbox")
+        if not write and isinstance(policy, dict) and policy.get("networkAccess", False) is not False:
+            raise AgentError(f"Codex {method} 未确认只读会话已禁用联网，已停止")
         if tree and isinstance(policy, dict) and t == "workspaceWrite":
             actual = [os.path.normcase(os.path.realpath(p)) for p in policy.get("writableRoots", [])]
             if any(p != os.path.normcase(os.path.realpath(tree)) for p in actual):
@@ -1839,7 +1876,7 @@ class CodexAgent(Agent):
         roots = [cwd] if _worktree() else ([workspace] if os.path.normcase(cwd) != os.path.normcase(workspace) else [])
         if write:
             roots += _extra_dirs()  # 允许改文件时，用户指定的目录也可写；读取本来就不受限
-        if roots:
+        if write and roots:
             config["sandbox_workspace_write"] = {"writable_roots": roots}
         if write:
             config.setdefault("sandbox_workspace_write", {})
@@ -1856,11 +1893,16 @@ class CodexAgent(Agent):
                 rpc.request("initialize", {"clientInfo": {"name": "roundtable", "title": "圆桌", "version": "0.2.0"}}, 60)
                 rpc.notify("initialized")
             sid = _store().get(key)
+            writable_sid = None
             fresh = forked = False
             if sid:
                 try:
                     res = rpc.request("thread/resume", dict(common, threadId=sid, excludeTurns=True), 120)
-                    self._check_sandbox(res, write, "thread/resume")
+                    if not write and _sandbox_type(res) == "workspaceWrite":
+                        # An author thread can retain its write policy. Start the review on a new thread.
+                        writable_sid, sid = sid, None
+                    else:
+                        self._check_sandbox(res, write, "thread/resume")
                 except (AgentCancelled, AgentTimeout):
                     raise
                 except AgentError as e:
@@ -1877,9 +1919,12 @@ class CodexAgent(Agent):
             if not sid:
                 res = rpc.request("thread/start", common, 120)
                 self._check_sandbox(res, write, "thread/start")
-                sid = (res.get("thread") or {}).get("id")
-                if not sid:
-                    raise AgentError(f"Codex 没有返回会话 ID：{str(res)[:500]}")
+                new_sid = (res.get("thread") or {}).get("id")
+                if not isinstance(new_sid, str) or not new_sid.strip():
+                    raise AgentError("Codex 没有返回有效的新会话 ID，已停止")
+                if new_sid == writable_sid:
+                    raise AgentError("Codex 新建只读会话时返回了原可写会话 ID，已停止")
+                sid = new_sid
                 name = self.session_name(model)
                 try:
                     rpc.request("thread/name/set", {"threadId": sid, "name": name}, 30)
@@ -2066,9 +2111,14 @@ _STEP_FAILED = ("ERROR", "FAILED", "CANCELED", "CANCELLED")
 # 完成时另发系统消息 “Task id "<id>" finished ...”
 _BG_TASK = re.compile(r"running as a background task with task id:\s*(\S+)", re.I)
 _BG_TASK_DONE = re.compile(r'Task id "([^"]+)" (?:finished|completed|failed|(?:was )?cancell?ed)\b', re.I)
-_GEMINI_FORWARDED_REQUEST = re.compile(
+_GEMINI_SYSTEM_MESSAGE = (
     r"(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n)?<SYSTEM_MESSAGE>\n"
-    r"\[Message\] timestamp=\S+ sender=system priority=MESSAGE_PRIORITY_\w+ content=",
+    r"\[Message\] timestamp=\S+ sender=system priority=MESSAGE_PRIORITY_"
+)
+_GEMINI_FORWARDED_REQUEST = re.compile(_GEMINI_SYSTEM_MESSAGE + r"\w+ content=")
+_GEMINI_RESTART_NOTICE = re.compile(
+    _GEMINI_SYSTEM_MESSAGE + r"LOW content=\[Notice\] All your subagents and background tasks "
+    r"have been stopped due to server restart\.(?:\s|$)"
 )
 _GEMINI_REQUEST_ID = re.compile(r"\[Roundtable request [0-9a-f]{32}\]\n")
 _GEMINI_CLIP = re.compile(r"\n<truncated [0-9]+ bytes>")
@@ -2269,13 +2319,24 @@ class AntigravityAgent(Agent):
         if pid:
             # 让新对话挂到 Antigravity 里对应的项目下（实验性）
             env["ANTIGRAVITY_PROJECT_ID"] = pid
-        out, _ = _run([self._ls(), "agentapi"] + args, "", self.execution_dir(ROOT),
-                      timeout, handle, env=env)
+        try:
+            out, _ = _run([self._ls(), "agentapi"] + args, "", self.execution_dir(ROOT),
+                          timeout, handle, env=env)
+        except (AgentTimeout, AgentCancelled):
+            raise
+        except AgentError as exc:
+            quota = GeminiQuotaExhausted.from_provider(str(exc), time.time())
+            if quota:
+                raise quota from exc
+            raise
         try:
             data = json.loads(out)
         except json.JSONDecodeError:
             return {"raw": out}
         if isinstance(data, dict) and data.get("error"):
+            quota = GeminiQuotaExhausted.from_provider(json.dumps(data["error"], ensure_ascii=False), time.time())
+            if quota:
+                raise quota
             raise AgentError(str(data["error"]))
         return data
 
@@ -2359,14 +2420,14 @@ class AntigravityAgent(Agent):
                 try:
                     self._agentapi(["send-message", f"--title={name}", conv, text], timeout, handle)
                     sent = True
-                except (AgentCancelled, AgentTimeout):
+                except (AgentCancelled, AgentTimeout, GeminiQuotaExhausted):
                     raise
                 except AgentError:
                     pass
             if not sent:
                 try:
                     self._agentapi(["send-message", conv, text], timeout, handle)
-                except (AgentCancelled, AgentTimeout):
+                except (AgentCancelled, AgentTimeout, GeminiQuotaExhausted):
                     raise
                 except AgentError:
                     conv = None  # 只有发送本身失败（比如对话被删）才新开对话
@@ -2469,7 +2530,12 @@ class AntigravityAgent(Agent):
         return found
 
     @staticmethod
-    def _request_text(step):
+    def _restart_notice(step):
+        return (step.get("source") == "SYSTEM" and step.get("type") == "SYSTEM_MESSAGE"
+                and _GEMINI_RESTART_NOTICE.match((step.get("content") or "").replace("\r\n", "\n")) is not None)
+
+    @classmethod
+    def _request_text(cls, step):
         """Return (visible request text, was clipped) only for native request records."""
         source, kind = step.get("source"), step.get("type")
         if (source, kind) not in {("USER_EXPLICIT", "USER_INPUT"), ("SYSTEM", "SYSTEM_MESSAGE")}:
@@ -2479,7 +2545,7 @@ class AntigravityAgent(Agent):
         if source == "SYSTEM":
             # Task senders share this envelope and must never open a user turn.
             match = _GEMINI_FORWARDED_REQUEST.match(content)
-            if not match:
+            if not match or cls._restart_notice(step):
                 return None
             body = content[match.end():]
             if not brief_clip and body.endswith("\n</SYSTEM_MESSAGE>"):
@@ -2540,6 +2606,36 @@ class AntigravityAgent(Agent):
                 start = i
         return steps[start:] if start is not None else []
 
+    @staticmethod
+    def _native_quota_error(conv, last_index):
+        """The transcript omits the native error-message step (type 17). Only accept
+        the immediate successor of this turn's last matched step in its own database."""
+        if type(last_index) is not int or not re.fullmatch(r"[0-9a-fA-F-]{36}", conv):
+            return None
+        path = Path.home() / ".gemini" / "antigravity" / "conversations" / (conv + ".db")
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                row = db.execute("SELECT metadata, step_payload FROM steps WHERE idx=? "
+                                 "AND step_type=17 AND status=3 AND idx=(SELECT MAX(idx) FROM steps)",
+                                 (last_index + 1,)).fetchone()
+        except (sqlite3.Error, OSError, ValueError):
+            return None
+        if not row or not isinstance(row[1], bytes):
+            return None
+        # Native step metadata starts with protobuf field 1, a Timestamp with its
+        # epoch seconds in field 1. It anchors relative delays even on late replay.
+        reported_at = None
+        meta = row[0]
+        if isinstance(meta, bytes) and len(meta) >= 4 and meta[:1] == b"\x0a" and meta[2] == 8:
+            seconds = 0
+            for shift, byte in enumerate(meta[3:2 + min(meta[1], 11)]):
+                seconds |= (byte & 127) << (7 * shift)
+                if byte < 128:
+                    if 0 < seconds < 4102444800:
+                        reported_at = seconds
+                    break
+        return GeminiQuotaExhausted.from_provider(row[1].decode("utf-8", "replace"), reported_at)
+
     def _wait_transcript(self, conv, timeout, handle, after=0, path=None, *, expected_prompt=None):
         """等对话记录里出现第 after 步之后的模型回复，且回合已结束、日志在稳定窗口内不再变化。
         path：续接时固定用发送前选定的那份日志，保证 after 的步数对得上。
@@ -2569,11 +2665,14 @@ class AntigravityAgent(Agent):
             if new:
                 steps = self._latest_steps(new)
                 last = steps[-1]
+                # The service can also append its restart notice after an already written reply.
+                # Keep the native tail for error-step lookup below.
+                reply_steps = [s for s in steps if not self._restart_notice(s)]
                 quiet = time.time() - stable_since
                 # 只有回合真正结束（最后一步是不带工具调用的 DONE 回复，且没有仍在进行的步骤）并稳定一段时间才算完。
                 # 不再用“日志很久没动”兜底：工具还在跑时宁可等到超时，也不提前拿半截回复。
-                if self._turn_finished(new) and (quiet >= stable or stopping):
-                    content = last.get("content") or ""
+                if self._turn_finished(reply_steps) and (quiet >= stable or stopping):
+                    content = reply_steps[-1].get("content") or ""
                     if stopping and not content.strip():
                         raise AgentCancelled(GEMINI_STOPPED)
                     if content.strip():
@@ -2589,7 +2688,16 @@ class AntigravityAgent(Agent):
                 if stopping:
                     raise AgentCancelled(GEMINI_STOPPED)
                 if last.get("status") in _STEP_FAILED:
+                    quota = GeminiQuotaExhausted.from_provider(str(last.get("content") or ""))
+                    if quota:
+                        raise quota
                     raise AgentError(f"Antigravity 运行出错：{str(last.get('content', ''))[:2000]}")
+                if not self._final_reply(last) and self._request_text(steps[0]) is not None:
+                    quota = self._native_quota_error(conv, last.get("step_index"))
+                    # A newly opened CLI conversation may also receive a later
+                    # user message directly in Antigravity before we poll.
+                    if quota and not any(self._request_text(s) is not None for s in steps[1:]):
+                        raise quota
             time.sleep(1.5)
         if time.time() >= hard_deadline:
             why = f"已等了 {int(timeout * GEMINI_MAX_FACTOR // 60)} 分钟（单次超时的 {GEMINI_MAX_FACTOR} 倍）仍没结束"
