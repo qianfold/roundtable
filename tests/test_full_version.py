@@ -2142,7 +2142,8 @@ class DebateMode(unittest.TestCase):
             number = int(re.search(r"这是辩论的第 (\d+) 轮", p)[1])
             ballots.setdefault(number, []).append(ref)
             vote = "旧稿" if number == 2 and k == "c" else ref
-            return f"{k} 建议保留试点。\n表决稿：{k} 的修订稿\n表决：同意 {vote}\n立场：不变"
+            return (f"{k} 建议保留试点。\n表决稿：{k} 的修订稿\n表决稿结束\n"
+                    f"定稿确认 {vote}：可直接定稿\n表决：同意 {vote}\n立场：不变")
         job, calls = self.run_debate(respond, opts={"lead": "b", "rounds": 8})
         self.assertEqual(job.state, "done")
         self.assertEqual(set(ballots), {2, 3})
@@ -2176,7 +2177,9 @@ class DebateMode(unittest.TestCase):
                 return f"表决稿：{key} 的冻结方案"
             approved = [a, b] if key == "b" else [a, b, c]
             preferred = b if key == "b" else c
-            return f"表决稿：下一轮另议的内容\n表决：同意 {'、'.join(approved)}\n首选：{preferred}\n立场：不变"
+            confirmed = "\n".join(f"定稿确认 {ref}：可直接定稿" for ref in approved)
+            return (f"表决稿：下一轮另议的内容\n表决稿结束\n{confirmed}\n"
+                    f"表决：同意 {'、'.join(approved)}\n首选：{preferred}\n立场：不变")
         job, calls = self.run_debate(respond, opts={"lead":"a", "rounds":3})
         self.assertEqual(job.state, "done")
         for _, prompt, _ in (call for call in calls if "本轮候选稿" in call[1]):

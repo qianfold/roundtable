@@ -19,6 +19,11 @@ def reply_json(data):
     return json.dumps(data, ensure_ascii=False)
 
 
+def confirmed_ballot(approved, preferred):
+    rows = [f"定稿确认 {ref}：可直接定稿" for ref in approved]
+    return "\n".join([*rows, "表决：同意 " + "、".join(approved), f"首选：{preferred}", "立场：不变"])
+
+
 def receipt(split=True, criterion=None):
     return {"groups": [[A], [B]] if split else [[A, B]],
             "differences": [{"dimension": DIMENSIONS[2], "quotes": QUOTES}] if split else [],
@@ -59,7 +64,7 @@ class TestTieFlow(unittest.TestCase):
             if "反驳与修正" in title:
                 if opening_ballot:
                     return opening_ballot(seat)
-                return f"表决：同意 {A}、{B}\n首选：{A if seat in 'ab' else B}\n立场：不变"
+                return confirmed_ballot([A, B], A if seat in "ab" else B)
             if title.startswith("主席综合"):
                 return "按系统选中的原稿执行。"
             return callback(seat, prompt, title)
@@ -85,6 +90,18 @@ class TestTieFlow(unittest.TestCase):
         self.assertEqual(len(decision["representatives"]), 1)
         for row in decision["candidates"]:
             self.assertEqual(row["hash"], hashlib.sha256(row["text"].encode()).hexdigest())
+
+    def test_equivalent_tied_drafts_cannot_finish_with_an_unvoted_execution_choice(self):
+        def ballot(seat):
+            return (f"定稿确认 {A}：待选｜交付格式｜PDF｜TXT\n"
+                    f"定稿确认 {B}：待选｜交付格式｜PDF｜TXT\n"
+                    f"表决：同意 {A}、{B}\n首选：{A if seat in 'ab' else B}\n立场：不变")
+
+        job = self.meeting(lambda *_: reply_json(receipt(False)),
+                           {A: "交付 PDF 或 TXT。", B: "交付 TXT 或 PDF。"}, ballot)
+        self.assertEqual(job.state, "needs_input")
+        self.assertEqual(job.opts["tie_decision"]["status"], "choices_pending")
+        self.assertIn("交付格式", job.events[-1]["text"])
 
     def test_cost_tradeoff_is_an_explicit_choice(self):
         job = self.meeting(lambda *_: reply_json(receipt()))
@@ -125,7 +142,7 @@ class TestTieFlow(unittest.TestCase):
                 if reject and seat == "d":
                     return "表决：仍有分歧\n立场：不变"
                 first = A if tied_again and seat in "ab" else B
-                return f"表决：同意 {A}-C1、{B}-C1\n首选：{first}-C1\n立场：不变"
+                return confirmed_ballot([A + "-C1", B + "-C1"], first + "-C1")
             return conflict_reply(seat, title, revised=A + "-C1" in prompt)
         return self.meeting(answer)
 
@@ -164,7 +181,7 @@ class TestTieFlow(unittest.TestCase):
         def original_ballot(seat):
             # D 只获得一席认可。A、B、C 均获四席认可，各占一张首选票。
             approved = [A, B, c, d] if seat == "d" else [A, B, c]
-            return f"表决：同意 {'、'.join(approved)}\n首选：T1-R1-{seat}\n立场：不变"
+            return confirmed_ballot(approved, f"T1-R1-{seat}")
 
         def answer(seat, _prompt, title):
             if "作者澄清" in title:
@@ -174,7 +191,7 @@ class TestTieFlow(unittest.TestCase):
                                    "new_quote": new, "draft": ORIGINALS[ref].replace(QUOTES[ref], new)})
             if "澄清稿原样认可" in title:
                 approved = [A + "-C1", B + "-C1", c] if new_approved or seat != "d" else [c]
-                return f"表决：同意 {'、'.join(approved)}\n首选：{c}\n立场：不变"
+                return confirmed_ballot(approved, c)
             data = json.loads(conflict_reply(seat, title))
             data["groups"].append([c])
             data["differences"] = [{"dimension": DIMENSIONS[2], "quotes": {**QUOTES, c: "启用双机热备"}}]
@@ -250,7 +267,7 @@ class TestTieFlow(unittest.TestCase):
                 return reply_json({"dimension": DIMENSIONS[0], "old_quote": original,
                                    "new_quote": "每周复核。", "draft": "每周复核。"})
             if "澄清稿原样认可" in title:
-                return f"表决：同意 {A}-C1\n首选：{A}-C1\n立场：不变"
+                return confirmed_ballot([A + "-C1"], A + "-C1")
             self.fail(title)
 
         job = self.meeting(answer, {**ORIGINALS, A: original})

@@ -45,7 +45,7 @@ class DeepSeekToolOnlyReply(AgentError):
     """本轮交回了工具标记。阶段结论与用于判定登录、额度和重试的错误消息分开。"""
 
     def __init__(self, checkpoint=""):
-        super().__init__("DeepSeek 只返回了工具标记，未提交最终答复。")
+        super().__init__("DeepSeek 本轮仅返回工具标记或核对计划，未提交最终答复。")
         self.checkpoint = checkpoint
 
 
@@ -2922,13 +2922,93 @@ def is_deepseek_tool_only(text):
     """只识别占据整份答复的工具标记；参数作为不透明文本，不执行。"""
     if not isinstance(text, str) or not text.lstrip().startswith("<"):
         return False
-    end = depth = 0
+    end, stack = 0, []
     for tag in _DSML_TAG.finditer(text):
-        if not depth and (text[end:tag.start()].strip() or tag["close"] or tag["name"].lower() == "parameter"):
+        parent = stack[-1] if stack else ""
+        if parent != "parameter" and text[end:tag.start()].strip():
             return False
-        depth += -1 if tag["close"] else 1
+        name = tag["name"].lower()
+        if tag["close"]:
+            if parent != name:
+                return False
+            stack.pop()
+        else:
+            if parent.endswith("calls") and name != "invoke":
+                return False
+            if parent == "parameter" or ((name == "parameter") != (parent == "invoke")):
+                return False
+            stack.append(name)
         end = tag.end()
-    return bool(end) and not text[end:].strip() and depth == 0
+    return bool(end) and not text[end:].strip() and not stack
+
+
+_CHECKPOINT_LABEL = re.compile(r"^(?:\*{2})?(?:阶段结论|核对计划|核查计划|审查计划|检查计划|"
+                               r"checkpoint|review plan)\s*[:：](?:\*{2})?\s*", re.I)
+_CHECK_PLAN = re.compile(
+    r"(?:(?:但(?:是)?|不过|还|现在|首先|接下来|下一步|这版|本轮|我(?:们)?)\s*)*"
+    r"(?:应当|应该|应|需(?:要)?|准备|打算|会|将|要)?"
+    r"(?:先|再|重点|直接|逐项|逐页|进一步|继续)*(?:核对|核查|核实|查阅|查看|检查|检索|对照|阅读|读取|读|确认)"
+    r"(?!结果|发现|出|了|完|后|无误|失败|到)"
+    r"|(?:(?:i|we)(?:\s+(?:will|shall|need to|plan to)|['’]ll)|let(?:['’]s| me))\s+"
+    r"(?:(?:first|then)\s+)?(?:check|verify|inspect|read|review|compare|look)\b", re.I)
+_REVIEW_FINDING = re.compile(
+    r"可见|(?:可(?:以)?|能(?:够)?)(?:看出|确认|确定|得出|断定)|"
+    r"发现|显示|表明|证实|揭示|观察到|看出|缺少|缺失|有误|不一致|"
+    r"建议|应为|应当?改|需要?补|请(?:将|把|改|补|修)|改(?:为|成)")
+
+
+def split_deepseek_reply(text, *, review=False):
+    """返回 (可交正文, None) 或 ('', 未完成的公开进度)。审查席另拒收纯核对计划。"""
+    if not isinstance(text, str):
+        return text, None
+    if not _DSML_TAG.search(text):
+        progress = _deepseek_check_plan(text) if review else None
+        return ("", progress) if progress is not None else (text, None)
+    # 从最后一个已闭合 Markdown 围栏后查找。未闭合围栏里的调用也是示例。
+    fence, offset = "", 0
+    for mark in re.finditer(r"^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)", text, re.M):
+        if not fence:
+            fence = mark[1]
+        elif mark[1].startswith(fence) and not mark[2].strip():
+            fence, offset = "", mark.end()
+    first = _DSML_TAG.search(text, offset)
+    if fence or not first or not is_deepseek_tool_only(text[first.start():]):
+        return text, None
+    before = text[:first.start()]
+    prefix = before.rstrip()
+    if not prefix:
+        return "", ""
+    line = before.rsplit("\n", 1)[-1]
+    if (line.lstrip().startswith(">") or line.startswith(("    ", "\t"))
+            or re.search(r"(?:示例|例子|例如|举例|原样如下|example|e\.g\.)\s*[:：]?$", prefix, re.I)):
+        return text, None
+    progress = _deepseek_check_plan(prefix)
+    return ("", progress) if progress is not None else (prefix, None)
+
+
+def _deepseek_check_plan(text):
+    # 只有每一分句都是待做的检查或待回答的问题，才降为进度。
+    # 已经给出的发现、修正建议或表决行即使紧随核对计划，也应完整保留。
+    progress = _CHECKPOINT_LABEL.sub("", text.strip(), count=1)
+    clauses = [s.strip(" \t-*•") for s in re.split(r"[。；;！!？?，,\n]+|\.(?=\s|$)", progress) if s.strip()]
+    for i, clause in enumerate(clauses):
+        # “表 2 是否…”可延续前一句计划；“表 2 未说明是否…”或“核对后发现…”
+        # 已经在陈述检查结果。孤立出现的 whether/是否 不能作为计划标志。
+        if re.search(r"已(?:经)?(?:核|确认|查|发现)|(?:后|时)发现|没有说明|未(?:注明|说明|标出)", clause):
+            return None
+        # “检查表 2 显示数值有误”有发现；“检查表 2 是否显示…”还在提问。
+        assertion = re.split(r"是否|能否|有没有", clause, maxsplit=1)[0]
+        if _REVIEW_FINDING.search(assertion):
+            return None
+        # “这版应已…，但我需要确认…”中的预计进度仍待核实；单独的判断照常保留。
+        if (i == 0 and len(clauses) > 1 and _CHECK_PLAN.match(clauses[1])
+                and re.match(r"^(?:这版|新版|当前版本|本版)(?:应(?:该)?|可能|预计)已", clause)):
+            continue
+        if (_CHECK_PLAN.match(clause) or re.match(r"^(?:是否|能否|whether\b)", clause, re.I)
+                or (i and re.search(r"是否|能否", clause))):
+            continue
+        return None
+    return progress if clauses else None
 
 
 class DeepSeekAgent(Agent):
@@ -3550,7 +3630,7 @@ class DeepSeekAgent(Agent):
                 texts = [c.get("text", "") for c in ((d.get("message") or {}).get("content") or []) if c.get("type") == "text"]
                 if texts and texts[-1].strip():
                     last = texts[-1].strip()
-                    cur["answer"] = "" if is_deepseek_tool_only(last) else last
+                    cur["answer"], _ = split_deepseek_reply(last)
         return turns
 
     def handoff(self, sid, cwd):
@@ -3638,8 +3718,10 @@ class DeepSeekAgent(Agent):
                              + RAW_MARK + out[-3000:])
         DeepSeekAgent._balance_stale = True           # 花了钱，下次显示时重新查余额
         text = final.get("text") or (texts[-1] if texts else "")
-        if is_deepseek_tool_only(text):
-            body, _ = self._opening_checkpoint(out.encode("utf-8") + b"\n", completed=True)
+        text, body = split_deepseek_reply(text)
+        if body is not None:
+            if not body:
+                body, _ = self._opening_checkpoint(out.encode("utf-8") + b"\n", completed=True)
             raise DeepSeekToolOnlyReply(body)
         return text or "（DeepSeek 没有给出文字回复）"
 

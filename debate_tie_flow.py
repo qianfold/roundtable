@@ -8,6 +8,7 @@ import re
 import uuid
 
 from agents import AgentCancelled
+from debate_choices import CHECK_INSTRUCTIONS
 import debate_ties as rules
 
 
@@ -154,7 +155,7 @@ def adjudicate(engine, job, round_id, drafts, votes, replies, authors, candidate
         _store(job, decision, "未定稿 · 退回成员澄清（限一次）。\n" + decision["evidence"])
         return revise(engine, job, decision, decision["evidence"], automatic=True)
     if result["action"] == "selected":
-        return _selected(job, decision, result["selected"])
+        return _selected(engine, job, decision, result["selected"], replies)
     return _waiting(job, decision)
 
 
@@ -175,12 +176,22 @@ def interrupted(job, explanation):
 
 def selected_text(decision, ref):
     row = next(c for c in decision["candidates"] if c["ref"] == ref)
-    return f"本任务选中 {ref}（认可 {row['approvals']}/4，首选 {row['preferred']} 票）。\n{row['text']}"
+    message = f"本任务选中 {ref}（认可 {row['approvals']}/4，首选 {row['preferred']} 票）。\n{row['text']}"
+    choices = decision.get("execution_choices", "")
+    return message + "\n\n" + choices if choices else message
 
 
-def _selected(job, decision, ref):
-    decision = dict(decision, status="resolved", selected=ref)
+def _selected(engine, job, decision, ref, replies):
+    # 平票核验解决了选哪份稿。稿内尚存的取舍仍沿用原辩论预算。
+    row = next(c for c in decision["candidates"] if c["ref"] == ref)
+    round_no = int(re.fullmatch(r"T\d+-R(\d+)(?:-C\d+)*", decision["frozen"]["round_id"])[1])
+    decision = dict(decision, status="choices_pending", selected=ref)
     _store(job, decision, decision["reason_label"] + "\n" + decision["evidence"])
+    state, choices = engine._finalize_debate_choices(job, ref, row["text"], replies, round_no, None)
+    if state != "done":
+        return state, choices
+    decision = dict(decision, status="resolved", execution_choices=choices)
+    _store(job, decision, choices)
     return "done", selected_text(decision, ref)
 
 
@@ -247,6 +258,7 @@ def revise(engine, job, decision, request, automatic=False):
         _store(job, decision, "\n".join(log) + "\n修订后候选集合全文：\n" + _json(drafts))
         prompt = ("评定这批有新原文的候选稿。未涉及争议的旧稿保留资格。对于修订稿，逐稿判断是否实质改变了指定维度或澄清了争议、可原样执行。"
                   "只要争议仍未解决、只换了措辞、未满足用户条件或需再修改，一律不得同意该稿。"
+                  + CHECK_INSTRUCTIONS +
                   "紧挨表决上一行写“首选理由：”并说明原因，再以 表决：同意 <所有认可新稿号，用顿号分隔>、首选：<一个稿号>、立场：不变 "
                   "三行作结；均未通过只写 表决：仍有分歧 和 立场：不变。\n修订要求：" + request +
                   "\n全部旧稿：" + _json({c["ref"]: c["text"] for c in old_rows}) +
@@ -268,7 +280,7 @@ def revise(engine, job, decision, request, automatic=False):
             decision = dict(decision, candidates=rows, groups=[[r] for r in common], representatives=common,
                             comparison={}, sorting="", reason="amended", reason_label="四席已认可修订后的可执行稿，首选票选定本稿",
                             preferred_reasons=_vote_reasons(engine, replies, drafts), evidence="\n".join(log))
-            return _selected(job, decision, ref)
+            return _selected(engine, job, decision, ref, replies)
         log.append("未形成经四席原样认可的澄清稿。")
     label = "事实分歧未核清" if automatic else decision["reason_label"]
     return _waiting(job, dict(decision, reason_label=label.split(" · 修订未形成")[0] + " · 修订未形成全票新稿",

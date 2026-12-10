@@ -2129,7 +2129,7 @@ function renderTieDecision(job){
   panel.dataset.decision = decision.decision_id || "";
   panel.hidden = false;
   const canChoose = job.state === "needs_input" && ["paused", "waiting"].includes(decision.status) && !!decision.decision_id;
-  const names = {waiting:"平票待选", paused:"已暂缓选稿", selected:"已选定执行稿", resolved:"已选定执行稿", revising:"稿件修订中"};
+  const names = {waiting:"平票待选", paused:"已暂缓选稿", selected:"已选定执行稿", resolved:"已选定执行稿", revising:"稿件修订中", choices_pending:"已选稿，执行项待定"};
   const interrupted = ["cancelled", "interrupted", "error"].includes(job.state) && ["checking", "revising"].includes(decision.status);
   const heading = interrupted ? "平票处理已停止" : (names[decision.status] || "平票核验");
   const representatives = decision.representatives || [], candidates = decision.candidates || [];

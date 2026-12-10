@@ -34,7 +34,7 @@ class ReviewRetryTests(unittest.TestCase):
         self.seats["claude"].reply = lambda: "本轮作者稿"
         self.engine = Orchestrator(self.seats, self.ws, {"timeout": 0}, self.store)
 
-    def legacy(self, state="running"):
+    def legacy(self, state="running", deepseek_review=None):
         job = Job("review", "旧任务", list(self.seats), [], {"write": True}, self.store)
         job.turns = 2
         job.turn_prompt = "本轮要求"
@@ -45,12 +45,86 @@ class ReviewRetryTests(unittest.TestCase):
         for k in ("gemini", "codex", "deepseek"):
             job.emit(k, "start", "", "第 1 轮审查 · selected@highest")
         for k in ("codex", "deepseek"):
-            job.emit(k, "output", "本轮其他席意见\n结论：需要修改", "第 1 轮审查 · selected@highest（2 秒）")
+            review = deepseek_review if k == "deepseek" and deepseek_review is not None else "本轮其他席意见\n结论：需要修改"
+            job.emit(k, "output", review, "第 1 轮审查 · selected@highest（2 秒）")
         job.set_agent_state("gemini", "running")
         job.state = state
         job.save()
         self.engine = Orchestrator(self.seats, self.ws, {"timeout": 0}, self.store)
         return self.engine.jobs[job.id]
+
+    dsml = '<｜DSML｜tool_calls><｜DSML｜invoke name="read"></｜DSML｜invoke></｜DSML｜tool_calls>'
+
+    def test_saved_plan_is_missing_on_card_retry_and_in_followup(self):
+        plan = "阶段结论：这版应重点核对三件事：是否补齐图注、单位是否一致、来源是否明确。先读正文。"
+        raw = plan + "\n\n" + self.dsml
+        job = self.legacy("partial", deepseek_review=raw)
+        job.emit("gemini", "output", "同意。\n结论：通过", "第 1 轮审查 · selected@highest（1 秒）")
+        summary, events = job.snapshot()
+        card, = summary["retryable_reviews"]
+        self.assertEqual(card, dict(agent="deepseek", turn=2, round=1, event=6))
+        self.assertEqual(events[8]["kind"], "error")
+        self.assertNotIn("DSML", events[8]["text"])
+        with self.assertRaisesRegex(ValueError, "尚未收齐"):
+            self.engine.resume_review(job.id, 2, 1, 3)
+        self.assertFalse(any(seat.calls for seat in self.seats.values()))
+        self.seats["deepseek"].reply = lambda: "图 2 缺少单位，建议补充。\n结论：需要修改"
+        self.engine.retry_review(job.id, card["agent"], card["turn"], card["event"])
+        job._thread.join(5)
+        self.assertEqual([len(seat.calls) for seat in self.seats.values()], [0, 0, 0, 1])
+        self.assertFalse(job.summary()["retryable_reviews"])
+        self.assertEqual(job.events[8]["text"], raw)
+        self.engine.start("direct", "继续处理这些审查意见", ["claude"], [], {}, conv_id=job.id)
+        job._thread.join(5)
+        prompt = self.seats["claude"].calls[0][0]
+        self.assertIn("图 2 缺少单位", prompt)
+        self.assertNotIn("是否补齐图注", prompt)
+        self.assertNotIn("DSML", prompt)
+
+    def test_saved_mixed_finding_reaches_author_and_archive_without_tool_calls(self):
+        finding = "表 1 的第二行缺少单位，请补上。\n结论：需要修改"
+        job = self.legacy("partial", deepseek_review=finding + "\n\n" + self.dsml)
+        job.emit("gemini", "output", "同意。\n结论：通过", "第 1 轮审查 · selected@highest（1 秒）")
+        self.assertEqual(job.snapshot()[1][8]["text"], finding)
+        self.engine.resume_review(job.id, 2, 1, 3)
+        job._thread.join(5)
+        self.assertEqual([len(seat.calls) for seat in self.seats.values()], [1, 0, 0, 0])
+        prompt = self.seats["claude"].calls[0][0]
+        self.assertIn(finding, prompt)
+        self.assertNotIn("DSML", prompt)
+        archived = Path(self.ws) / ".roundtable" / job.id / "t2" / "r1_deepseek.md"
+        self.assertEqual(archived.read_text(encoding="utf-8"), finding)
+
+    def test_plain_plan_pauses_review_before_author_and_accepts_single_seat_retry(self):
+        plan = "先核对图表编号，再查阅附录。"
+        self.seats["deepseek"].reply = lambda: plan
+        for key in ("codex", "gemini"):
+            self.seats[key].reply = lambda: "已核实表 1 的单位。\n结论：通过"
+        job = self.engine.start("review", "检查报告", list(self.seats), [], {})
+        job._thread.join(5)
+        self.assertEqual([len(seat.calls) for seat in self.seats.values()], [1, 1, 1, 1])
+        self.assertEqual(job.state, "partial")
+        events = [e for e in job.events if e["agent"] == "deepseek"]
+        self.assertEqual([e["kind"] for e in events], ["start", "notice", "error"])
+        self.assertIn("未提交最终答复", events[-1]["text"])
+        self.assertFalse((Path(self.ws) / ".roundtable" / job.id / "t1/r1_deepseek.md").exists())
+        card, = job.summary()["retryable_reviews"]
+        finding = "核对后发现图注与正文一致。\n结论：通过"
+        self.seats["deepseek"].reply = lambda: finding
+        self.engine.retry_review(job.id, "deepseek", card["turn"], card["event"])
+        job._thread.join(5)
+        self.assertEqual(job.state, "done")
+        self.assertEqual([len(seat.calls) for seat in self.seats.values()], [1, 1, 1, 2])
+        self.assertEqual(job.events[-2]["text"], finding)
+
+    def test_plain_plan_filter_is_limited_to_actual_reviews(self):
+        plan = "先核对图表编号，再查阅附录。"
+        job = self.legacy("partial", deepseek_review=plan)
+        job.emit("deepseek", "output", plan, "回复 · selected@highest（1 秒）")
+        _, events = job.snapshot()
+        self.assertEqual(events[8]["kind"], "error")
+        self.assertEqual(events[-1]["kind"], "output")
+        self.assertEqual(events[-1]["text"], plan)
 
     def test_interrupted_legacy_retry_preserves_card_and_siblings_and_ignores_old_turn(self):
         job = self.legacy()

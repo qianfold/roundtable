@@ -17,9 +17,10 @@ from contextlib import nullcontext
 
 from agents import (
     AgentCancelled, AgentError, AgentTimeout, ConversationSessions, DeepSeekToolOnlyReply, GeminiQuotaExhausted,
-    RunHandle, is_deepseek_tool_only, session_title,
+    RunHandle, session_title, split_deepseek_reply,
 )
 import debate_tie_flow
+from debate_choices import CHECK_INSTRUCTIONS, ChoiceAgenda, confirmation, protocol_lines
 from tools.attachment_scope import SelectedFiles
 from tools.zip_materials import prepare_zip_materials
 
@@ -63,24 +64,6 @@ def requests_web_lookup(request):
     if re.search(rf"(?:{negative})\s*(?:{action})|{local_only}", request, re.I):
         return False
     return bool(re.search(action, request, re.I))
-
-
-def protocol_lines(text):
-    """跳过空行，代码及围栏占位，防止示例或正文前的声明成为结尾表态。"""
-    lines = []
-    fence = None
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
-        if marker:
-            if fence is None:
-                fence = marker[1]
-            elif marker[1].startswith(fence) and not marker[2].strip():
-                fence = None
-        code = fence or marker or line.startswith(("    ", "\t"))
-        lines.append("" if code else line.strip())
-    return lines
 
 
 def user_decision_question(text):
@@ -137,15 +120,24 @@ def clip(s: str, n: int = MAX_CTX) -> str:
     return f"{s[:n // 2]}\n…（已截断，原文共 {len(s)} 字）…\n{s[-n // 2:]}"
 
 
+def _is_review_title(title):
+    return bool(re.fullmatch(r"第 \d+ 轮审查", title.partition(" · ")[0]))
+
+
+def _history_event(event):
+    """显示、续接和转发旧稿时应用与收稿相同的规则，保留原始事件和编号。"""
+    if event.get("agent") == "deepseek" and event.get("kind") == "output":
+        raw = event.get("text") or ""
+        answer, checkpoint = split_deepseek_reply(raw, review=_is_review_title(event.get("title") or ""))
+        if checkpoint is not None:
+            return dict(event, kind="error", text=str(DeepSeekToolOnlyReply()))
+        if answer != raw:
+            return dict(event, text=answer)
+    return event
+
+
 def _history_events(events):
-    """旧版曾把纯工具标记存为回答。构造上下文时按失败处理，原始卡片和事件编号保留。"""
-    history = []
-    for event in events:
-        if (event.get("agent") == "deepseek" and event.get("kind") == "output"
-                and is_deepseek_tool_only(event.get("text") or "")):
-            event = dict(event, kind="error", text="DeepSeek 仅返回工具标记，未交最终答复。")
-        history.append(event)
-    return history
+    return [_history_event(e) for e in events]
 
 
 def _debate_coverage(events, own_outputs):
@@ -394,6 +386,9 @@ class Job:
             if tie.get("status") in ("resolved", "selected"):
                 job.state = "done"
                 message = debate_tie_flow.selected_text(tie, tie["selected"])
+            elif tie.get("status") == "choices_pending":
+                job.state = "needs_input"
+                message = f"已选中 {tie['selected']}。执行选项核对在服务关闭时中断，请依据已保存的逐项表决继续。"
             else:
                 job.state = "needs_input"
                 message = "平票处理在服务关闭时中断。已保留冻结原稿及已有回执，等待决定。"
@@ -506,7 +501,7 @@ class Job:
                 self.summary_pending = False
         self.save()
 
-    def set_agent_state(self, agent, state, note="", *, quota=None):
+    def set_agent_state(self, agent, state, note="", *, quota=None, incomplete_review=False):
         """每家的状态：queued 排队 / starting 启动中 / running 运行中 / done 完成 / failed 失败 /
         timeout 超时 / cancelled 已取消 / abandoned 已放弃（Gemini 停不下来，结果忽略）。"""
         now = time.time()
@@ -518,6 +513,8 @@ class Job:
             started = now if new_run or not cur.get("started") else cur["started"]
             self.agent_state[agent] = {"state": state, "since": now, "started": started, "note": note,
                                        "turn": self.turns}
+            if incomplete_review:
+                self.agent_state[agent]["incomplete_review"] = True
             if quota is not None:
                 self.agent_state[agent].update(quota_exhausted=True, quota_reset_at=quota.reset_at)
 
@@ -548,7 +545,7 @@ class Job:
                           "groups", "representatives", "comparison", "preferred_reasons", "sorting", "evidence",
                           "selection_scope", "selection_note")
                 summary["tie_decision"] = {key: deepcopy(decision[key]) for key in public if key in decision}
-            return summary, list(self.events[since:])
+            return summary, _history_events(self.events[since:])
 
     def summary(self):
         with self.lock:
@@ -600,6 +597,7 @@ class Job:
             phase = event.get("title", "").partition(" · ")[0]
             revision = re.fullmatch(r"第 (\d+) 轮修改", phase)
             if phase == "初稿" or revision:
+                event = _history_event(event)
                 if event["kind"] == "output":
                     draft = event
                     round_no = int(revision[1]) + 1 if revision else 1
@@ -612,6 +610,7 @@ class Job:
             key = event["agent"]
             if key not in self.targets or key == author or event.get("title", "").partition(" · ")[0] != title:
                 continue
+            event = _history_event(event)
             if event["kind"] == "start" and "review_card" not in event:
                 starts.setdefault(key, event)
             elif event["kind"] == "output" and event.get("text", "").strip():
@@ -1117,7 +1116,8 @@ class Orchestrator:
                             and job.events[-1].get("accepted_ballot")):
                         return job  # 双击、并发发送或未收到响应后的重试，都沿用已保存的决定。
                     if job.state == "needs_input":
-                        if job.mode == "debate" and job.opts.get("tie_decision"):
+                        if (job.mode == "debate" and job.opts.get("tie_decision")
+                                and job.opts["tie_decision"].get("status") != "choices_pending"):
                             raise ValueError("请在并列稿面板选择执行稿、暂不执行，或填写新约束后退回修订。")
                         if accept_only and job.opts.get("tied_ballots"):
                             raise ValueError("本轮有并列稿，尚未选中唯一稿件。请就并列稿的取舍继续讨论。")
@@ -1551,6 +1551,10 @@ class Orchestrator:
                     **({"deepseek_debate_opening": True} if deepseek_opening else {}),
                     **({"deepseek_web_first": True} if deepseek_web_first else {}),
                 )
+                if key == "deepseek" and _is_review_title(title):
+                    out, checkpoint = split_deepseek_reply(out, review=True)
+                    if checkpoint is not None:
+                        raise DeepSeekToolOnlyReply(checkpoint)
                 if (files.copies and write and not tree and not job.handle.cancelled and isinstance(out, str) and out.strip()
                         and not call_stats.get("_partial_timeout") and not call_stats.get("_deepseek_stage_timeout")):
                     files.publish()
@@ -1575,9 +1579,11 @@ class Orchestrator:
                 job.set_agent_state(key, "failed", str(e), quota=e)
                 job.emit(key, "error", str(e), title, quota=e)
                 return None
+            incomplete_review = isinstance(e, DeepSeekToolOnlyReply) and _is_review_title(title)
             if isinstance(e, DeepSeekToolOnlyReply):
                 if e.checkpoint:
-                    job.emit(key, "notice", f"未交最终答复。阶段结论：{e.checkpoint}", title)
+                    label = "未交审查稿。核对进度" if incomplete_review else "未交最终答复。阶段结论"
+                    job.emit(key, "notice", f"{label}：{e.checkpoint}", title)
             elif self.cfg.get("auto_resume_quota", True) is not False and getattr(job, "_quota_waits", {}).get(key, 0) < 2:
                 try:
                     until = agent.quota_reset(str(e))
@@ -1588,7 +1594,7 @@ class Orchestrator:
                     job._quota_waits[key] = job._quota_waits.get(key, 0) + 1
                     job.emit(key, "error", str(e), title)
                     raise _QuotaWait(until) from e
-            job.set_agent_state(key, "failed", str(e).split("\n")[0][:120])
+            job.set_agent_state(key, "failed", str(e).split("\n")[0][:120], incomplete_review=incomplete_review)
             job.emit(key, "error", str(e), title)
             return None
         except Exception as e:  # noqa
@@ -1937,7 +1943,7 @@ class Orchestrator:
         with job.lock:
             cards = [dict(c) for c in job.board if c.get("turn") == job.turns]
             start = next((e["i"] for e in reversed(job.events) if e.get("kind") == "user"), 0)
-            events = job.events[start:]
+            events = _history_events(job.events[start:])
         originals = {c["agent"]: c["id"] for c in cards}
         names = {k: self.name(k) for k in self.agents}
         outputs, prior, reassigned = {}, None, None
@@ -3285,7 +3291,7 @@ class Orchestrator:
         if end == len(raw):
             # 只有旧格式需要依靠票尾或投票说明推断稿尾。
             for i in range(start + 1, end):
-                if tags[i].startswith(("首选理由：", "首选理由:", "表决：", "首选：", "立场：", "核心结论：", "需要用户决定：")):
+                if tags[i].startswith(("定稿确认 ", "首选理由：", "首选理由:", "表决：", "首选：", "立场：", "核心结论：", "需要用户决定：")):
                     end = i
                     break
                 if re.match(r"^(?:#{1,6}\s+)?(?:[一二三四五六七八九十\d]+[、.）)]\s*)?"
@@ -3477,6 +3483,79 @@ class Orchestrator:
         common = [ref for ref in candidates if approvals[ref] == len(votes) and len(votes) >= 2]
         return common, firsts
 
+    def _finalize_debate_choices(self, job, ref, draft, replies, round_no, max_rounds, history=None):
+        """整稿全票后冻结原文；缺确认只问对应席，落地选择按原反驳预算逐项收票。"""
+        seats = list(dict.fromkeys(job.targets))
+        if max_rounds is None:
+            max_rounds = configured_rounds(job.opts)
+        agenda = ChoiceAgenda()
+        def accept_checks(seat_keys, responses):
+            unresolved = []
+            for key in seat_keys:
+                items = confirmation(responses.get(key) or "", ref)
+                if items is None:
+                    unresolved.append(key)
+                else:
+                    agenda.add(items)
+            return unresolved
+
+        missing = accept_checks(seats, replies)
+        if not missing and not agenda:
+            return "done", f"全席已确认 {ref} 可直接定稿。"
+        anchor = f"已冻结全体认可稿 {ref}"
+        job.emit("system", "info", f"{anchor}。仅继续核对执行选项。\n" + agenda.summary(), "定稿核对")
+        while round_no <= max_rounds:
+            if job.handle.cancelled:
+                raise AgentCancelled("已取消")
+            round_no += 1
+            stage = "定稿核对" if missing else "逐项表决"
+            title = f"第 {round_no} 轮 · {stage}"
+            invite = missing or seats
+            if missing:
+                instructions = (f"{anchor}。你的上一张回复尚缺此稿的有效定稿确认。只核对此稿是否"
+                                "还有会改变最终成品、尚未选定的互斥做法。\n" + CHECK_INSTRUCTIONS +
+                                f"\n本轮只需在回复末尾直接给出此稿的定稿确认行，稿号为 {ref}。")
+                if agenda:
+                    instructions += "\n已登记的项目如下。同一问题请沿用其题目和做法名称。\n" + agenda.summary()
+            else:
+                instructions = (f"{anchor}。只讨论仍待选择的做法，结合各方的理由逐项投票，"
+                                "已定条款继续沿用。\n" + agenda.prompt())
+            instructions += "\n" + DECISION_INSTRUCTION
+            full = f"本轮用户要求：\n{job.turn_prompt}\n\n冻结稿 {ref} 全文：\n{draft}\n\n{instructions}"
+            # 首次读取冻结稿或新开会话时提供原文；续接投票只送当前剩余选项。
+            prompt = _DebatePrompt(full, job.turn_prompt, instructions, [], 0, includes_prior_agenda=True,
+                                   resume_full=full if missing else instructions)
+            response = self.parallel(job, [(k, prompt, title) for k in invite], write=False)
+            if job.handle.cancelled:
+                raise AgentCancelled("已取消")
+            for k in invite:
+                if response.get(k) is not None:
+                    path = self._save_round_doc(job, round_no, k, response[k])
+                    if history is not None:
+                        history[k].append((round_no, response[k], path))
+            questions = [(k, q) for k in invite if (q := user_decision_question(response.get(k)))]
+            absent = [self.name(k) for k in invite if response.get(k) is None]
+            if missing:
+                missing = accept_checks(invite, response)
+            else:
+                agenda.vote(response, seats)
+            if absent:
+                questions.append(("system", "缺少" + "、".join(absent) + "的定稿意见。请决定是否在席位恢复后续议。"))
+            if questions:
+                state, question = self._needs_user_decision(job, questions)
+                return state, f"{question}\n{anchor}。\n{agenda.summary()}"
+            if not missing and not agenda:
+                return "done", f"第 {round_no} 轮（第 {round_no - 1} 次反驳）全席已确认 {ref} 可直接定稿。"
+            if not missing and agenda.complete:
+                return "done", f"第 {round_no} 轮（第 {round_no - 1} 次反驳）全席一致选定 {ref} 的执行做法：\n{agenda.summary()}"
+            job.emit("system", "info", agenda.summary() if not missing else
+                     "待补定稿确认：" + "、".join(self.name(k) for k in missing), title + " · 结果")
+
+        pending = ("\n尚缺有效定稿确认：" + "、".join(self.name(k) for k in missing)) if missing else ""
+        return self._needs_user_decision(job, [("system",
+            f"{anchor}，已达到设定的 {max_rounds} 轮反驳上限，尚未形成唯一执行稿。"
+            f"{pending}\n{agenda.summary()}\n请决定剩余做法，或指定继续讨论。")])
+
     def _debate(self, job):
         """第 1 轮各自独立回答；此后各席可认可上一轮的多份稿件，并标一份首选。
         全员同意或反驳轮数用完后由主席综合；遇到用户必决问题时交回用户。全程只读。
@@ -3567,7 +3646,8 @@ class Orchestrator:
             if candidates:
                 ballot = ("本轮候选稿（按稿号表决，对应上轮发言中的原文）：\n" + "\n".join(choices) +
                           "\n同意表示整份可原样执行。列出所有可接受的稿号（可多选），在其中标一个首选。"
-                          "需要改条款或附条件的稿不要列入，可另写新稿供下一轮投票。紧挨“表决：”上一行写“首选理由：”简述原因。"
+                          "需要改条款或附条件的稿不要列入，可另写新稿供下一轮投票。"
+                          f"\n{CHECK_INSTRUCTIONS}\n紧挨“表决：”上一行写“首选理由：”简述原因。"
                           "答复结尾按顺序独立写三行：\n表决：同意 <认可的稿号，用顿号分隔>\n首选：<其中一个稿号>\n立场：不变"
                           "\n都不能接受时写“表决：仍有分歧”，省略首选行。立场可按下文格式标明改变及理由。")
             revision = "只修正仍有实质分歧的判断，并写明支持变化的新依据" if agenda else "给出你修正后的完整答案"
@@ -3631,8 +3711,11 @@ class Orchestrator:
                         job.opts["pending_ballot"] = {"ref": ref, "draft": draft, "agreed": agreed,
                                                       "missing": missing_keys}
                     return self._needs_user_decision(job, [("system", question)])
+                state, settlement = self._finalize_debate_choices(job, ref, draft, latest, r, rounds, history)
+                if state != "done":
+                    return state, settlement
                 stop_reason = (f"第 {r - 1} 轮反驳后，全体明确同意的稿件：\n{details}\n"
-                               f"本次选中 {ref}（首选 {best} 票）。")
+                               f"本次选中 {ref}（首选 {best} 票）。\n{settlement}")
                 break
             if len(latest) < 2:
                 stop_reason = "能继续辩论的席位不足两家，未取得全体共识。"
@@ -3645,7 +3728,8 @@ class Orchestrator:
         speeches = [(number, k, self.name(k), text) for k in targets for number, text, _ in history.get(k, [])]
         instructions = (
             f"你是这场辩论的主席，请写综合（不要修改任何文件）。本次停止原因：{stop_reason}\n"
-            "若有选中稿，按该稿原文和实际票数综合，不把其他稿的附加条款并入结论。\n分这几节：\n"
+            "若有选中稿，按冻结稿原文和实际票数综合。逐项表决选定的做法覆盖稿中的备选项；"
+            "共识只写席位实际通过的条款，主席的个人建议须另行标明。\n分这几节：\n"
             "## 共识：各方都同意的点\n"
             "## 分歧：还没谈拢的点，每点写清各方立场和理由\n"
             "## 立场变化：谁在第几轮改了什么、为什么改\n"
@@ -3721,7 +3805,7 @@ class Orchestrator:
         if first_round > 1:
             with job.lock:
                 recent = next(e["i"] for e in reversed(job.events) if e["kind"] == "user")
-                submitted = {(e["agent"], e["title"].partition(" · ")[0]) for e in job.events[recent:]
+                submitted = {(e["agent"], e["title"].partition(" · ")[0]) for e in _history_events(job.events[recent:])
                              if e["kind"] == "output" and e.get("text", "").strip()}
             ever_failed = [k for k in reviewers if any((k, f"第 {r} 轮审查") not in submitted for r in range(1, first_round))]
 
@@ -3768,6 +3852,9 @@ class Orchestrator:
                 return "partial", f"第 {r} 轮审查因额度耗尽暂停。已保留交稿，可在原卡单独重试。"
             if questions:
                 return self._needs_user_decision(job, questions)
+            if ("deepseek" in failed_reviewers and job.agent_state.get("deepseek", {}).get("incomplete_review")
+                    and all(v == "通过" for k, v in verdicts.items() if k not in failed_reviewers)):
+                return "partial", f"第 {r} 轮 DeepSeek 未交审查稿。已保留其他席位的意见，可在原卡单独重试。"
             fb = "\n\n".join(fb_parts)
 
             if not failed_reviewers and all(verdicts[k] == "通过" for k in reviewers):

@@ -614,6 +614,93 @@ class CodexResume(unittest.TestCase):
         self.assertNotIn("thread/start", cm.exception.rpc.calls)
 
 
+class DeepSeekMixedReply(unittest.TestCase):
+    call = ('<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="read">'
+            '<｜｜DSML｜｜ parameter name="file_path" string="true">report.txt'
+            '</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>')
+    plan = ("本轮应核查三项：是否已恢复索引里遗漏的字段；"
+            "字段一、字段二是否都记录了来源与单位；"
+            "汇总行的日期是否符合约定。"
+            "先读清单及其附录。")
+
+    def parse(self, text):
+        final = {"type": "final", "reason": {"kind": "completed"}, "text": text}
+        return agents.DeepSeekAgent({})._parse_events(json.dumps(final), "key", "deepseek")
+
+    def test_checks_without_findings_do_not_become_a_review(self):
+        for plan in (self.plan, "先核对表 2，再查看图 3。", "I will check whether Table 2 has units."):
+            with self.subTest(plan=plan):
+                with self.assertRaises(agents.DeepSeekToolOnlyReply) as reply:
+                    self.parse("阶段结论：" + plan + "\n\n" + self.call)
+                self.assertEqual(reply.exception.checkpoint, plan)
+
+    def test_review_body_survives_trailing_calls(self):
+        for finding in ("先核对表 2，发现实测列漏了单位。", "第 3 页表 2 应补上 Hz 单位。\n结论：需要修改",
+                        "阶段结论：表 2 只列出理论频率，缺少实测值。",
+                        "第 2 页没有说明 50 Hz 是否为采样频率。", "核对结果显示表 2 缺少单位。",
+                        "Table 2 does not say whether 50 Hz is the sampling rate.",
+                        "Table 2 reports 22 Hz but the chart shows 23 Hz.",
+                        "表2では測定値の単位が欠けている。"):
+            with self.subTest(finding=finding):
+                self.assertEqual(self.parse(finding + "\r\n\r\n" + self.call + "\n" + self.call), finding)
+
+    def test_read_intentions_after_tentative_status_are_not_findings(self):
+        plans = (
+            "需要先核对目录里的字段与类型是否一致，重点看“时间列是否补齐”，"
+            "以及导出的索引是否缺项。现在直接读数据字典和示例。",
+            "这版应已包含全部条目，但我需要确认字段是否成对出现；"
+            "列名是否一致；末项是否遗漏。现在直接读新版清单。",
+        )
+        for plan in plans:
+            for suffix in ("", "\n\n" + self.call):
+                with self.subTest(plan=plan, suffix=bool(suffix)):
+                    self.assertEqual(agents.split_deepseek_reply("阶段结论：" + plan + suffix, review=True), ("", plan))
+        for finding in ("已经核实 A，但还需检查 B。", "这版已恢复索引，但我需要确认记录数。",
+                        "这版应已恢复索引，但第 3 行的列名重复。先核对附表。"):
+            self.assertEqual(agents.split_deepseek_reply(finding + "\n" + self.call, review=True), (finding, None))
+
+    def test_inspection_verbs_can_introduce_observations_and_corrections(self):
+        findings = ("核对第5章可见两个公式都缺少编号。", "检查表2显示数值确有误。",
+                    "核对表 2 建议将额定功率从 30 kW 改为 30 W。", "查看源表能看出该列单位为 Hz。",
+                    "先核对图号。检查表 2 可以确认单位缺失。")
+        for finding in findings:
+            for suffix in ("", "\n" + self.call):
+                with self.subTest(finding=finding, suffix=bool(suffix)):
+                    self.assertEqual(agents.split_deepseek_reply(finding + suffix, review=True), (finding, None))
+        plan = "先检查表2是否显示正确的单位，再核对附录是否缺少编号。"
+        self.assertEqual(agents.split_deepseek_reply(plan, review=True), ("", plan))
+
+    def test_literal_examples_and_unbalanced_markup_survive(self):
+        for text in ("以下是示例：\n" + self.call, "> " + self.call,
+                     "Example:\n" + self.call, "工具示例\n```xml\n" + self.call + "\n```",
+                     "Unclosed code fence:\n```xml\n" + self.call,
+                     "原文\n" + self.call.replace("</｜｜DSML｜｜ parameter>", "</｜｜DSML｜｜ invoke>")):
+            with self.subTest(text=text[:30]):
+                self.assertEqual(self.parse(text), text)
+
+    def test_native_history_uses_same_accepted_text(self):
+        find = "表 2 的实测列缺少单位。"
+        records = []
+        for answer in ("阶段结论：" + self.plan, find):
+            records.extend([{"type": "user/message", "data": {"source": {"kind": "user"},
+                             "content": [{"type": "text", "text": "审查"}]}},
+                            {"type": "assistant/message", "data": {"message": {"content": [
+                                {"type": "text", "text": answer + "\n\n" + self.call}]}}}])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.v4.jsonl"
+            path.write_text("\n".join(json.dumps(e) for e in records), encoding="utf-8")
+            turns = agents.DeepSeekAgent({}).read_turns(str(path))
+        self.assertEqual([t["answer"] for t in turns], ["", find])
+
+    def test_review_rejects_a_bare_checklist_but_an_ordinary_question_can_ask_for_a_plan(self):
+        answer = "阶段结论：" + self.plan
+        self.assertEqual(agents.split_deepseek_reply(answer), (answer, None))
+        self.assertEqual(agents.split_deepseek_reply(answer, review=True), ("", self.plan))
+        for finding in ("核实后发现两处数值有误。", "第 3 页应改为 20 Hz。",
+                        "先核对表格。结论：需要修改", "示例：\n" + self.call):
+            self.assertEqual(agents.split_deepseek_reply(finding, review=True), (finding, None))
+
+
 class Misc(unittest.TestCase):
     def test_scoped_write_discards_unbounded_tools(self):
         agent = agents.ClaudeAgent({"allow_bash": True, "allow_mcp": ["mcp__sample"]})

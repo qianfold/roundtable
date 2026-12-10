@@ -1694,6 +1694,80 @@ class TestDeepSeekDebateOpening(unittest.TestCase):
                 self.assertIn(part, prompt)
 
 
+class TestDebateExecutionChoices(unittest.TestCase):
+    ref = "T1-R1-a"
+    draft = "保留已选字段。摘要布局可选 A 或 B；示例列可保留或删去。"
+    issues = ("待选｜摘要布局｜做法 A｜做法 B", "待选｜示例列｜保留示例列｜删去示例列")
+
+    def run_choices(self, budget, reply):
+        with tempfile.TemporaryDirectory() as ws:
+            engine, job = make_engine("debate", ["a", "b"], ws, {"rounds": budget})
+            job.turns = 1
+            calls = []
+
+            def ask(job, key, prompt, title, write=False, **kw):
+                self.assertFalse(write)
+                calls.append((key, str(prompt), title))
+                if "各自回答" in title:
+                    return "表决稿：\n" + self.draft + "\n表决稿结束"
+                if "主席综合" in title:
+                    return "按四席实际选项综合。"
+                return reply(key, str(prompt), title)
+
+            with patch.object(engine, "ask", side_effect=ask):
+                state, summary = engine._debate(job)
+            return state, summary, calls
+
+    def ballot(self, declarations):
+        checks = [f"定稿确认 {self.ref}：{value}" for value in declarations]
+        return "\n".join([*checks, "表决：同意 " + self.ref, "首选：" + self.ref, "立场：不变"])
+
+    def test_approved_draft_settles_only_its_open_items(self):
+        def reply(seat, prompt, title):
+            if "反驳与修正" in title:
+                return self.ballot(self.issues)
+            if title.startswith("第 3 轮 · 逐项表决"):
+                return "逐项表决 Q1：Q1/2\n逐项表决 Q2：Q2/" + ("1" if seat == "a" else "2")
+            if title.startswith("第 4 轮 · 逐项表决"):
+                return "逐项表决 Q2：Q2/1"
+            self.fail("发生了不必要的全案重审或核对：" + title)
+
+        state, result, calls = self.run_choices(20, reply)
+        self.assertEqual(state, "done")
+        self.assertIn("做法 B", result)
+        self.assertIn("保留示例列", result)
+        focus = [p for _, p, t in calls if "逐项表决" in t]
+        self.assertEqual(len(focus), 4)
+        for p in focus:
+            self.assertNotIn("给出你修正后的完整答案", p)
+        chair = next(p for _, p, t in calls if "主席综合" in t)
+        self.assertIn(result, chair)
+
+    def test_missing_declaration_is_checked_on_only_that_seat(self):
+        def reply(seat, prompt, title):
+            if "反驳与修正" in title:
+                return self.ballot(["可直接定稿"] if seat == "a" else [])
+            self.assertIn("定稿核对", title)
+            self.assertEqual(seat, "b")
+            self.assertIn(self.draft, prompt)
+            return f"定稿确认 {self.ref}：可直接定稿"
+
+        state, _, calls = self.run_choices(2, reply)
+        self.assertEqual(state, "done")
+        self.assertEqual(len([t for _, _, t in calls if "定稿核对" in t]), 1)
+
+    def test_budget_ends_without_deciding_an_unvoted_choice(self):
+        state, result, calls = self.run_choices(1, lambda *_: self.ballot(self.issues))
+        self.assertEqual(state, "needs_input")
+        for part in (self.ref, "上限", "摘要布局", "示例列"):
+            self.assertIn(part, result)
+        self.assertFalse(any("逐项表决" in t or "主席综合" in t for _, _, t in calls))
+
+    def test_legacy_open_draft_does_not_absorb_closing_checks(self):
+        body = "表决稿：可以按甲稿执行。\n" + self.ballot(["可直接定稿"])
+        self.assertEqual(Orchestrator._debate_draft(body), "可以按甲稿执行。")
+
+
 class TestDebateWithMissingVotes(unittest.TestCase):
 
     def test_tool_only_deepseek_reply_preserves_checkpoint_without_joining_next_round(self):

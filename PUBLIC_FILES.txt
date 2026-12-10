@@ -11,6 +11,7 @@ SECURITY.md
 VERSION.json
 agents.py
 config.example.json
+debate_choices.py
 debate_tie_flow.py
 debate_ties.py
 desktop.py

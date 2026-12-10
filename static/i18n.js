@@ -15,6 +15,7 @@
     "平票待选": "Choose between tied drafts",
     "已暂缓选稿": "Draft selection paused",
     "已选定执行稿": "Execution draft selected",
+    "已选稿，执行项待定": "Draft selected, implementation choices pending",
     "稿件修订中": "Drafts under revision",
     "平票核验": "Tie verification",
     "平票处理已停止": "Tie handling stopped",
