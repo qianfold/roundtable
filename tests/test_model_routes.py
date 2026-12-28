@@ -100,10 +100,16 @@ model = "official"
         - id: deepseek/deepseek-v4.1-flash
           name: ds4.1
 """,encoding="utf8")
-            cfg={"agents":{"deepseek":{"dsh_home":d,"use_desktop_login":True}}}
+            cfg={"language":"en","agents":{"deepseek":{"dsh_home":d,"use_desktop_login":True}}}
             agent=agents.make_seat(cfg,"deepseek")
             with patch.object(agents.DeepSeekAgent,"find",return_value="test.exe"):
                 status=routes.status(agent,[])
+                self.assertEqual({g["project_name"] for g in status["sources"]},{"Roundtable – DeepSeek"})
+                cfg["agents"]["deepseek"]["project_name"]="客户自定义名称"
+                self.assertEqual({g["project_name"] for g in routes.status(agent,[])["sources"]},{"客户自定义名称"})
+                cfg["agents"]["deepseek"].pop("project_name")
+                cfg["language"]="zh"
+                self.assertEqual({g["project_name"] for g in routes.status(agent,[])["sources"]},{"圆桌 – DeepSeek"})
             self.assertNotIn("not-a-real-key",json.dumps(status))
             self.assertNotIn("127.0.0.1",json.dumps(status))
             sources={r["name"]:r for r in status["sources"] if r["source"].startswith("dsh-")}

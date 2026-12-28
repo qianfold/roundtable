@@ -349,6 +349,7 @@
     "重试加载对话": "Retry loading the chat",
     // ---- 智能体条 / 模型 / 状态 ----
     "选模型、看会话和用量": "Pick a model, see sessions and usage",
+    "允许 Claude 在只读任务中搜索和访问网页": "Allow Claude to search and visit websites in read-only tasks",
     "跟随 Codex 自己的设置": "Follow Codex's own setting",
     "程序默认": "Default",
     "（不指定）": "(none)",
@@ -708,6 +709,31 @@
     "使用 DeepSeek Harness 自带的 dsh 命令行（headless）": "Using DeepSeek Harness's bundled dsh command line (headless)",
     "使用 DSH NEXT 自带的 dsh 命令行（headless）": "Using DSH NEXT's bundled dsh command line (headless)",
     "未找到 DeepSeek Harness（官方版或社区版 DSH NEXT）": "DeepSeek Harness not found (official or DSH NEXT)",
+    "Claude 桌面版没有在后台打开，打开后几秒内自动恢复": "Open the Claude desktop app. This seat will be available in a few seconds.",
+    "找不到 claude 命令": "The claude command was not found.",
+    "没有可以自动打开的登录方式": "cannot start sign-in automatically.",
+    "没有可以自动退出登录的办法": "cannot sign out automatically.",
+    "退出登录超时了，请稍后再试": "Sign-out timed out. Try again later.",
+    "退出登录失败：": "Sign-out failed: ",
+    "登录已失效": "Sign-in expired",
+    "接口没有返回额度": "The provider returned no quota information.",
+    "已打开 Antigravity，请在里面重新登录 Google 账号；登录好后点“我已登录”": "Antigravity is open. Sign in with Google there, then click “I’m signed in”.",
+    "没有找到 Antigravity，请手动打开它重新登录": "Antigravity was not found. Open it manually and sign in again.",
+    "Antigravity 没有开着，或者它的智能体服务还没启动好，Gemini 现在用不了。打开 Antigravity、等它加载完（右上角 Gemini 变亮）再发。": "Open Antigravity and wait for its agent service to start. Try again when Gemini lights up in the top right.",
+    "Antigravity 开着，但它的智能体服务还没启动，加载完后几秒内自动恢复": "Antigravity is open. This seat will be available once its agent service starts.",
+    "可在 config.json 打开 use_agentapi 走 Antigravity（实验性）": "Enable use_agentapi in config.json to use Antigravity (experimental).",
+    "Gemini CLI 现在没有登录": "Gemini CLI is signed out.",
+    "删不掉登录文件：": "Could not remove the sign-in file: ",
+    "没有装 Gemini CLI：先重新运行安装（或 npm install -g @google/gemini-cli）": "Gemini CLI is missing. Run setup again or run npm install -g @google/gemini-cli.",
+    "DeepSeek Harness 没有返回余额": "DeepSeek Harness returned no balance information.",
+    "余额查询失败：": "Could not retrieve the balance: ",
+    "启动 DeepSeek Harness 失败：": "Could not start DeepSeek Harness: ",
+    "找不到 DeepSeek Harness": "DeepSeek Harness was not found.",
+    "没有找到 DeepSeek Harness": "DeepSeek Harness was not found.",
+    "已打开 DeepSeek Harness。圆桌调用它的命令行时，需要环境变量 DEEPSEEK_API_KEY，或在 ⚙ 设置里勾选“沿用 DeepSeek Harness 桌面版的登录”。设置好后点“我已登录”。": "DeepSeek Harness is open. To use your account, allow desktop sign-in in Settings. You can also set DEEPSEEK_API_KEY for the CLI. Then click “I’m signed in”.",
+    "这个对话正在 DeepSeek Harness 桌面版里打开着，被桌面版占用，圆桌没法接着往里写。在桌面版里点开别的对话（或者把桌面版关掉），再发一次就行。": "DeepSeek Harness has this chat open. Switch to another chat in the app or close it, then send again.",
+    "原来的 DeepSeek 对话正在 DeepSeek Harness 桌面版里打开着，被它占用；已经开了一个新对话接着聊，并把之前聊过的内容交给它了。": "The original chat is in use in DeepSeek Harness. A new chat has been started with the previous conversation for context.",
+    "原来的 DeepSeek 对话正在 DeepSeek Harness 桌面版里打开着，被它占用；已经把它完整复制了一份（名字带“（续）”）接着聊，之前的内容都带过去了。": "The original chat is in use in DeepSeek Harness. The discussion continues in a full copy with all previous messages.",
     "没有装 Gemini CLI（npm install -g @google/gemini-cli）": "Gemini CLI not installed (npm install -g @google/gemini-cli)",
     "已退出登录 / Signed out": "Signed out",
     "已打开安装窗口，正在安装": "Installer opened, installing",
@@ -775,6 +801,8 @@
                   "API authentication failed (HTTP $1). Check the base URL, key and model access.")
          .replace(/API 请求失败（HTTP (\d+)），请检查协议、模型 ID 和服务商额度。/g,
                   "API request failed (HTTP $1). Check the protocol, model ID and available quota.")
+         .replace(/(\d+)小时/g, "$1 h")
+         .replace(/(\d+)天/g, (_, n) => n === "1" ? "1 day" : n + " days")
          .replace(/（(\d+) 秒）/g, " ($1 s)");
     const t = s.trim();
     if (Object.prototype.hasOwnProperty.call(D, t)) return s.replace(t, D[t]);
@@ -789,7 +817,7 @@
   // 用户自己的东西不翻：对话标题、任务卡内容、文件名 / 路径（英文模式下名为“测试”的对话还叫“测试”）
   const USER = ".job .jt, #convTitle:not(.idle), .tb-task, .fm-path, .ftree .n";
   const SKIP = ".md-body, .step-body, pre, code, textarea, script, style, [data-no-i18n], " + USER;
-  const SKIP_ATTR = ".md-body, .step-body, [data-no-i18n], .tb-task, .fm-path, #convTitle";   // 标题悬停提示由 titleBar 按语言拼接
+  const SKIP_ATTR = ".md-body, .step-body, [data-no-i18n], .tb-task, .fm-path, #convTitle:not(.idle)";
   const ATTRS = ["title", "placeholder", "aria-label"];
   function skip(el) { return !el || (el.closest && el.closest(SKIP)); }
   function doText(n) {

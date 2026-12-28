@@ -425,7 +425,9 @@ def status(main, procs):
                 source = "dsh-" + fingerprint(name)
                 if any(r["source"] == source for r in groups):
                     continue
-                add(HarnessSource(main.cfg,name,source,group),source,name,disabled=mode=="desktop")
+                candidate = HarnessSource(main.cfg, name, source, group)
+                candidate.app_config = cfg
+                add(candidate, source, name, disabled=mode=="desktop")
     if direct:
         add(main,"")
     elif cfg.get(key+"_api"):

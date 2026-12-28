@@ -42,7 +42,7 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved",
          "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en",
          "ui_codex_api", "ui_codex_api_en", "ui_plugin_guide_en", "ui_workflow_messages_en",
-         "ui_all_connections", "ui_all_connections_en", "ui_sources", "ui_sources_en"]
+         "ui_all_connections", "ui_all_connections_en", "ui_sources", "ui_sources_en", "ui_provider_messages_en"]
 BOOT = r"""
 <script>
 const fixture = (() => {
@@ -441,6 +441,21 @@ const fixture = (() => {
         !el("#"+k+"ApiKey").value);
       return {scenario,passed:!uncaught && Object.values(results).every(Boolean) && saved &&
         order==="claude,codex,gemini,deepseek",order,saved,results,uncaught};
+    }
+    if (scenario==="ui_provider_messages_en") {
+      const messages=[
+        "Claude 桌面版没有在后台打开，打开后几秒内自动恢复",
+        "Codex 桌面版没有在后台打开，打开后几秒内自动恢复",
+        "已打开 Antigravity，请在里面重新登录 Google 账号；登录好后点“我已登录”",
+        "Gemini CLI 现在没有登录", "DeepSeek Harness 没有返回余额",
+        "请在 Harness 中检查所选服务商的凭据和模型权限。",
+        "请为每个来源填写不同的名称和有效的模型 ID。",
+        "API 身份验证失败（HTTP 403），请核对地址、密钥和模型权限。",
+        "API 请求失败（HTTP 429），请检查协议、模型 ID 和服务商额度。",
+        "已打开 DeepSeek Harness。圆桌调用它的命令行时，需要环境变量 DEEPSEEK_API_KEY，或在 ⚙ 设置里勾选“沿用 DeepSeek Harness 桌面版的登录”。设置好后点“我已登录”。"
+      ];
+      const missing=messages.filter(x=>/[一-鿿]/.test(window.RT_T(x)));
+      return {scenario,passed:!missing.length && !uncaught && window.RT_T(messages[8]).includes("429"),missing};
     }
     if (scenario==="ui_workflow_messages_en") {
       const probe=["初选提案 · sample（2 秒）","独立验收 2","全员评选","分工执行 / codex","制定分工",

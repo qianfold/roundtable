@@ -356,10 +356,13 @@ function sourceMenu(a,cur){
     return `<section class="source-group">
       <h5><span>${esc(sourceName(a.key,g))}</span><small>${esc(kind)}</small></h5>
       ${familyChoices(g).map((f,i)=>{
+        // Translate built-in display labels only. Provider aliases belong to the user.
+        const label=a.key==="claude" && !g.text_only && (!g.source || g.source==="native")
+          ? (window.RT_T?.(f.label) ?? f.label) : f.label;
         const isCurrent=g.source===a.source && (cur===f.base || f.levels.some(l=>cur===f.base+(f.sep||"-")+l));
         return `<button class="source-choice" data-k="${esc(a.key)}" data-source="${esc(g.source)}" data-index="${i}"
-          type="button" aria-pressed="${!!isCurrent}" title="${esc(f.model_id || f.label)}" ${ready?"":"disabled"}>
-          <span>${esc(f.label)}</span>${isCurrent?'<span aria-hidden="true">✓</span>':""}</button>`;
+          type="button" aria-pressed="${!!isCurrent}" title="${esc(f.model_id || label)}" ${ready?"":"disabled"}>
+          <span>${esc(label)}</span>${isCurrent?'<span aria-hidden="true">✓</span>':""}</button>`;
       }).join("")}
       ${note?`<div class="hint">${esc(note)}</div>`:""}
     </section>`;
@@ -483,7 +486,7 @@ async function loadAgents(data){
     }
     return `<span class="agent agent-chip ${a.ok ? "" : "off"}" data-k="${a.key}" title="${esc(a.ok ? a.note : a.why)}">
       <label class="ag-check"><input type="checkbox" value="${esc(a.key)}" ${a.ok ? (a.text_only || a.stale || (a.source && a.source!=="native") ? "" : "checked") : "disabled"}><span class="dot" style="background:${a.ok ? a.color : "#bbb"}"></span>${esc(SHORT[a.key] || a.label)}</label>
-      <button type="button" class="ag-model" data-k="${a.key}" title="选模型、看会话和用量"></button>
+      <button type="button" class="ag-model" data-no-i18n data-k="${a.key}"></button>
       <span class="alert-dot" data-k="${a.key}"></span>
       <div class="popover" data-k="${a.key}" hidden>
         <h4>${esc(a.label)}</h4>
@@ -520,7 +523,7 @@ function chipLabels(){
       const f = (a.families || []).find(x => x.base === fam.value);
       text = (f && f.short) || (fam.selectedOptions[0]?.textContent || fam.value).replace(/^更多：/, "").replace(/（.*?）/g, "");
       const lv = lvl?.value;
-      if (lv) effort = LV[lv] || lv;
+      if (lv) effort = window.RT_T?.(LV[lv] || lv) ?? lv;
     } else if (one) text = one.value || "—";
     // 模型名以这家的名字开头时省掉重复的部分（Gemini 的“Gemini 4 Neon”显示成“4 Neon”），参会条放得下一行
     const name = SHORT[a.key] || a.label || "";
@@ -529,7 +532,8 @@ function chipLabels(){
     // 放不下时只把模型名缩成省略号，强度和 ▾ 始终看得见
     const badge=(a.source && a.source!=="native") || (a.groupName && a.connection==="provider") ? `<span data-no-i18n class="source-badge">${esc(a.groupName)}</span>` : "";
     btn.innerHTML = `${badge}<span class="m" data-no-i18n>${esc(text || "—")}</span><span class="e">${effort ? " · " + esc(effort) : ""} ▾</span>`;
-    btn.title = `${a.groupName || a.label}：${text || "—"}${effort ? " · " + effort : ""}（点击选模型、看会话和用量）`;
+    const caption = [a.groupName || a.label, text || "—", effort].filter(Boolean).join(" · ");
+    btn.title = caption + meetingText("（点击选模型、看会话和用量）", " (Choose a model or view sessions and usage)");
   });
 }
 // ---------- 各家应用是否开着：定时和切回窗口时重新检查，变了就原地更新（不用刷新页面）----------
