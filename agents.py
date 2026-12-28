@@ -4427,6 +4427,10 @@ class DirectApiAgent(Agent):
         if self.error or (not self.options.get("keyless") and not secret):
             raise AgentError(self.error or provider_api.KEY_REQUIRED)
         request = dict(key=secret, provider=self.key, options=self.options, prompt=prompt, timeout=timeout)
+        if self.key == "claude":
+            # Installations may split SDK dependencies between a virtual environment and the user site.
+            request["sdk_paths"] = [p for p in sys.path if p and os.path.isabs(p)
+                                    and Path(p).name.lower() in ("site-packages", "dist-packages")]
         # Use the existing process handle for timeouts and cancellation. No secrets on the command line.
         cmd = [sys.executable, "-I", "-B", os.path.join(ROOT, "provider_api.py")]
         try:

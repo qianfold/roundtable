@@ -157,9 +157,6 @@ def _reply(text, key, usage):
 
 
 def _messages(settings, key, prompt, timeout):
-    # The worker runs in isolated mode. The Windows installer can install the SDK per user.
-    import site
-    sys.path.append(site.getusersitepackages())
     try:
         import anthropic
     except ImportError:
@@ -246,6 +243,10 @@ def worker():
     # Credentials arrive on stdin. Never echo provider errors or request bodies.
     try:
         request = json.loads(sys.stdin.buffer.read())
+        # The parent supplies its package directories, without cwd, PYTHONPATH or startup hooks.
+        paths = request.pop("sdk_paths", ())
+        if paths and request.get("provider") == "claude":
+            sys.path[:] = [p for p in sys.path if p not in paths] + list(dict.fromkeys(paths))
         reply = request_text(**request)
     except TimeoutError:
         reply = {"error": "timeout"}
