@@ -295,6 +295,11 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.request("/api/connection/check",probe),(200,{"ok":True}))
             self.assertFalse(saved)
             self.assertEqual(calls.pop(),("/v1/responses","Bearer fake-claude-two","other/demo"))
+            busy = self.saved_job()
+            busy.targets, busy.state = ["codex"], "running"
+            self.assertEqual(self.request("/api/settings",change),(400,{"error":provider_api.BUSY}))
+            self.assertFalse(saved)
+            busy.state = "done"
             code,response=self.request("/api/settings",change)
             self.assertEqual(code,200,response)
             self.assertEqual(len(saved),8)
@@ -932,6 +937,8 @@ class ServerTests(unittest.TestCase):
                 code, started = self.request("/api/run", body)
                 self.assertEqual(code, 200, started)
                 job = engine.jobs[started["id"]]
+                # The mocked worker never finishes this job. Do not block later connection changes.
+                self.addCleanup(engine.jobs.pop, job.id, None)
                 job._thread.join(2)
                 # 用户已同意 A；拆分任务期间源仓库转到 B，工作树仍使用 A。
                 git("commit", "--allow-empty", "-qm", "later")
