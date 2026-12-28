@@ -459,5 +459,63 @@ class TestWorkflow(MeetingCase):
         self.assertEqual(sum("逐项修订" in p for p, _, _ in self.seats["a"].calls), 1)
 
 
+class TestResumeBoundaries(MeetingCase):
+    def test_missing_check_rejects_a_second_writable_direct_run(self):
+        def miss(p, kw):
+            if "独立验收" in p:
+                raise agents.AgentTimeout("audit failed")
+            return "写入已完成"
+        job = self.launch("direct", {"a": "正文", "b": miss}, verify=True, write=True)
+        self.assertEqual(job.snapshot()[0]["continuation"]["kind"], "verify")
+        with self.assertRaises(ValueError):
+            self.engine.retry(job.id, "b")
+        self.assertEqual(sum(w for _, w, _ in self.seats["b"].calls), 1)
+
+    def test_pipeline_cannot_replay_a_rejected_audit_as_missing_work(self):
+        def dissent(p, kw):
+            if "独立验收" in p:
+                return '{"checks":[{"claim":"结果","basis":"不相符","verdict":"challenge"}]}'
+            return "交付"
+        job = self.launch("pipeline", {"a": "正文", "b": dissent}, verify=True, write=True)
+        self.assertEqual(job.state, "partial")
+        self.assertFalse(job.snapshot()[0]["continuation"])
+
+    def test_blind_resume_rechecks_ballots_when_a_missing_author_returns(self):
+        self.check_blind_resume(returning=True)
+
+    def test_blind_resume_preserves_votes_when_the_candidates_are_unchanged(self):
+        self.check_blind_resume(returning=False)
+
+    def check_blind_resume(self, returning):
+        import re
+        def vote(p, kw):
+            if "本轮候选稿" in p:
+                refs = sorted(re.findall(r"(T1-R1-[\w-]+) = ", p))
+                return TestStrategy.reply(refs[0] + " = \n" + p, kw)
+            return TestStrategy.reply(p, kw)
+        def skip(p, kw):
+            raise agents.AgentTimeout("absent")
+        def cancel(p, kw):
+            if "本轮候选稿" in p:
+                raise agents.AgentCancelled("stop")
+            return vote(p, kw)
+        replies = {"a": vote, "b": cancel}
+        if returning:
+            replies["c"] = skip
+        job = self.launch("debate", replies, blind=True, rounds=1)
+        self.assertEqual(job.state, "cancelled")
+        self.restart()
+        job = self.engine.jobs[job.id]
+        for seat in self.seats.values():
+            seat.reply = vote
+        point = job.snapshot()[0]["continuation"]
+        self.engine.continue_step(job.id, 1, point["stamp"])
+        self.wait(job)
+        self.assertEqual(job.state, "done", job.events[-1]["text"])
+        votes = [p for p, _, _ in self.seats["a"].calls if "本轮候选稿" in p]
+        self.assertEqual(len(votes), 2 if returning else 1)
+        self.assertEqual(len(job.snapshot()[0]["ratings"][0]["authors"]), len(replies))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

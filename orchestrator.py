@@ -1,4 +1,4 @@
-"""四种协作模式：直接下达、分工合作、互相审查（挑错 / 接力两种方式；接力的内部模式名是 pipeline）、辩论。"""
+"""圆桌会议调度、协作模式和断点恢复。"""
 from __future__ import annotations
 
 import glob
@@ -658,7 +658,7 @@ class Job:
             return None
         if self.mode == "review" and self._pending_review_locked() and self._review_stage_locked():
             return dict(result, kind="recheck")
-        if self.mode == "pipeline":
+        if self.mode == "pipeline" and not self.progress.get("evidence"):
             return dict(result, kind="pipeline")
         if self.state in ("cancelled", "interrupted"):
             if self.mode in ("debate", "review", "direct"):
@@ -1003,6 +1003,8 @@ class Orchestrator:
                 raise ValueError("这个对话还在跑，等它结束再重试")
             if job.mode != "direct":
                 raise ValueError("只有“直接”模式能单独重试某一家；分工、互审请重新发送")
+            if job.progress.get("verify_result"):
+                raise ValueError("原任务已经完成，请只补齐核验")
             if key not in (job.targets or []):
                 raise ValueError("这一家没参加这一轮")
             st = (job.agent_state or {}).get(key) or {}
@@ -1346,9 +1348,10 @@ class Orchestrator:
                     # The titles in these modes identify a single step within one turn.
                     # Worktrees and tie adjudications have dedicated recovery protocols.
                     first = next((e["i"] for e in reversed(job.events) if e["kind"] == "user"), 0)
-                    job._replay = {(e["agent"], e["title"].partition(" · ")[0]): e["text"]
+                    job._replay = {(e["agent"], e["title"].partition(" · ")[0]): e
                                    for e in _history_events(job.events[first:])
-                                   if e["kind"] == "output" and e.get("text") and "阶段结论" not in e["title"]}
+                                   if e["kind"] == "output" and (e.get("text") or "").strip()
+                                   and "阶段结论" not in e["title"]}
                     if flow.get("retry_plan"):
                         job._replay.pop((job.opts.get("lead") or job.targets[0], "制定分工"), None)
                     for k in flow.get("missing_checks", []):
@@ -1586,9 +1589,10 @@ class Orchestrator:
     def ask(self, job, key, prompt, title, write=None, dirs=None, *, card_id=None, card_summary=False, model_override=None):
         if job.handle.cancelled:
             raise AgentCancelled("已取消")
-        cached = job._replay.get((key, title.partition(" · ")[0]))
-        if cached is not None:
-            return cached
+        phase = title.partition(" · ")[0]
+        cached = job._replay.get((key, phase))
+        if cached and cached["i"] >= job.progress.get("ballots", {}).get(phase, {}).get("start", 0):
+            return cached["text"]
         tie_verification = isinstance(prompt, debate_tie_flow.VerificationPrompt)
         independent = isinstance(prompt, panel.Independent)
         write = job.opts.get("write", False) if write is None else write
@@ -3874,6 +3878,7 @@ class Orchestrator:
             candidates, choices, authors = {}, [], {}
             stage_name = "快速核对" if quick else f"第 {r} 轮"
             aliases = panel.labels(job, stage_name, alive) if blind else {k: k for k in alive}
+            panel.ballot_context(job, stage_name, aliases, latest)
             for source in alive:
                 draft = self._debate_draft(latest[source])
                 if draft:

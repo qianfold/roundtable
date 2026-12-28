@@ -1,4 +1,6 @@
 """Persisted ballot labels, independent readings and role-neutral proposals."""
+import hashlib
+import json
 import random
 import re
 
@@ -10,11 +12,23 @@ class Independent(str):
 def labels(job, name, seats):
     with job.lock:
         maps = job.progress.setdefault("labels", {})
-        if name not in maps:
+        if name not in maps or set(maps[name]) != set(seats):
             numbers = list(range(1, len(seats) + 1))
             random.SystemRandom().shuffle(numbers)
             maps[name] = {key: f"S{n}" for key, n in zip(seats, numbers)}
         return dict(maps[name])
+
+
+def ballot_context(job, name, aliases, replies):
+    """Votes may only be reused against the same speakers, labels and texts."""
+    data = json.dumps([aliases, replies], sort_keys=True, ensure_ascii=True)
+    digest = hashlib.sha256(data.encode()).hexdigest()
+    with job.lock:
+        contexts = job.progress.setdefault("ballots", {})
+        if contexts.get(name, {}).get("digest") != digest:
+            contexts[name] = dict(digest=digest, start=len(job.events))
+            if "ratings" in job.progress:
+                job.progress["ratings"] = [row for row in job.progress["ratings"] if row["round"] != name]
 
 
 def shuffle(values):
