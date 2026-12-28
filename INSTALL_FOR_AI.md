@@ -49,13 +49,13 @@
 4. **登录（用户自己做）**：把脚本最后列出的“还需要你自己做”逐条告诉用户，等用户说登录好了再继续：
    - 最方便：圆桌 ⚙ 设置 →“账号与安装”，每家一行，点【登录】就行（没装的也能在那里点【安装】）
    - Claude Code：在圆桌右上角 Claude 旁点【登录】（浏览器里登录，不弹命令行）；Claude 桌面版也登录同一个账号
-   - Codex：打开 ChatGPT / Codex 桌面版登录
+   - Codex：可打开桌面版登录，已有本机 API 登录或自定义服务商时可直接选【本机 Codex】。无本机程序时，可由用户在【设置 → 模型与权限】配置 API 直连（仅文本），不要索取密钥。
    - Gemini CLI：在圆桌右上角 Gemini 旁点【登录】，在浏览器里用 Google 账号登录；没登录成功会提示，再点一次就行
    - DeepSeek Harness：打开后登录；然后在圆桌 ⚙ 设置 →“模型与权限”里勾“让 DeepSeek 沿用 DeepSeek Harness 桌面版的登录”
      （或者用户自己在系统环境变量里设 `DEEPSEEK_API_KEY`——这一步让用户自己做，你不要碰 Key）
 
 5. **启动并确认**：让用户双击桌面“圆桌”图标（或运行 `start.bat`）。窗口右上角会显示四家的状态：
-   Claude、Codex、DeepSeek 和 Antigravity 需要对应的桌面应用开着。官方 Gemini CLI 不依赖桌面窗口。显示“需要登录”时，让用户点该席位的【登录】并按提示完成。
+   Claude、DeepSeek 和 Antigravity 需要对应的桌面应用开着。官方 Gemini CLI、本机 Codex 和 API 直连无需打开桌面窗口。显示“需要登录”时，让用户点该席位的【登录】并按提示完成。
    可以请用户在输入框里发一句“你好，回复一句话确认你在线”，装了的几家都回复就装好了。
 
 6. （可选）**检查安装目录**。以下三项抽查服务端、集成功能和网页；开发改动的完整验收命令见 `AGENTS.md`。
@@ -86,7 +86,7 @@
 | 没有 `winget` | Windows 10 需要先从微软商店装“应用安装程序（App Installer）”；或者让用户按表里的官网链接手动安装 |
 | pip 下载很慢或失败 | 重跑：`python -m pip install --user -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple` |
 | 编译 `app\圆桌.exe` 失败 | 首次安装可退回 pythonw + 浏览器窗口。使用新版安装包更新时，编译失败会触发程序文件回滚。确认 pywebview 装好后可单独验证编译： `powershell -ExecutionPolicy Bypass -File host\build.ps1` |
-| 某家一直是灰色 | 对应的桌面应用要开着（Claude 桌面版、Codex 桌面版、DeepSeek Harness；Gemini 走 Antigravity 时还要开着 Antigravity 并等它加载完）。官方 Gemini CLI 只需检查是否已安装和登录 |
+| 某家一直是灰色 | 对应的桌面应用要开着（Claude 桌面版、选用桌面接法的 Codex、DeepSeek Harness；Gemini 走 Antigravity 时还要开着 Antigravity 并等它加载完）。官方 Gemini CLI 只需检查是否已安装和登录。本机 Codex 检查是否能找到 `codex.exe` 及已有登录，API 直连请用户在设置中核对协议、地址、模型和密钥 |
 | Gemini 显示“需要登录” | 使用官方 Gemini CLI 时，点【登录】后在浏览器里完成 Google 登录，圆桌会自动检测。使用 Antigravity 时，到该桌面应用里登录 |
 | 某家显示“需要登录” | 让用户点右上角那家旁边的【登录】，按提示在浏览器 / 应用里登录 |
 | 端口 8765 被占用 | 让用户在 ⚙ 设置 →“启动与服务”里改端口，或编辑安装目录下的 `config.json` 的 `port`，然后重开圆桌 |

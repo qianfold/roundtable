@@ -175,7 +175,7 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
     <div class="set-main">
       <section class="set-page" data-page="accounts">
         <h3>账号与安装 <span class="hint en">Accounts &amp; install</span></h3>
-        <div class="hint">每家一行：装了的显示登录状态和【登录】/【退出登录】，没装的点【安装】（官方渠道 winget / npm，会打开一个安装窗口）。登录都在浏览器里完成，圆桌不碰你的账号和密码。</div>
+        <div class="hint">在这里查看登录状态或安装缺少的智能体。Codex 支持沿用本机登录，也可以在【模型与权限】中配置 API 直连。</div>
         <div id="acctList" class="acct-list"><div class="hint">正在检查… / Checking…</div></div>
         <div class="set"><span></span><span><button type="button" class="btn ghost" id="acctRefresh">重新检查 / Refresh</button></span></div>
         <div class="hint">右上角和参会条只显示检测到装好的 AI。想用这里没有的编程 AI（命令行工具），看左边的【接入新 AI】。</div>
@@ -194,6 +194,26 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
       <section class="set-page" data-page="models" hidden>
         <h3>模型与权限</h3>
         <div class="hint">每次打开时各家默认选中的模型；对话里随时可以改。</div>
+        <div class="codex-settings">
+          <label class="set"><span>Codex 接入方式</span><select id="setCodex">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="desktop">Codex 桌面版</option>
+            <option value="local">本机 Codex（沿用现有登录）</option>
+            <option value="direct">API 直连（仅文本）</option>
+          </select></label>
+          <p class="hint" id="codexModeHint"></p>
+          <div id="codexDirect" hidden>
+            <label class="set"><span>接口协议</span><select id="codexApiProtocol">
+              <option value="responses">Responses</option>
+              <option value="chat">Chat Completions</option>
+            </select></label>
+            <label class="set"><span>API 基础地址</span><input type="url" id="codexApiBase" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1" maxlength="512"></label>
+            <label class="set"><span>模型 ID</span><input type="text" id="codexApiModel" autocomplete="off" spellcheck="false" maxlength="160"></label>
+            <label class="set"><span>API 密钥</span><input type="password" id="codexApiKey" autocomplete="new-password" spellcheck="false" maxlength="2048"></label>
+            <div class="hint" id="codexVaultHint"></div>
+            <button type="button" class="btn ghost" id="codexForget" hidden>移除已保存的密钥</button>
+          </div>
+        </div>
         <label class="set"><span>Gemini 走哪条路</span><select id="setGemini">
           <option value="cli">官方 Gemini CLI（命令行，用 Google 账号登录；推荐）</option>
           <option value="antigravity">Antigravity 本地进程（要开着 Antigravity）</option></select></label>

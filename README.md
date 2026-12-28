@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Roundtable is a Windows desktop app that brings **Claude Code, ChatGPT Codex, Gemini, and DeepSeek Harness** into one conversation. Give them the same question and compare their answers side by side, ask one to review another’s work, or run a debate that records what they agreed on and what still needs your decision. You choose which agents take part and use your own provider accounts.
+Roundtable brings **Claude Code, Codex, Gemini, DeepSeek and plugins** into one conversation on Windows. Compare independent answers, review drafts anonymously, debate trade-offs, or run a workflow that assigns work and checks the result. Use your own provider accounts. Codex supports the desktop app, an existing local API sign-in and direct text API calls.
 
 **[Download for Windows / 下载 Windows 版](https://github.com/qianfold/roundtable/releases/latest)** · Windows 10 or 11, 64-bit
 
@@ -24,7 +24,7 @@ For a new installation, choose a dedicated empty folder. To upgrade, select the 
 ### Start your first conversation
 
 1. Open Roundtable from the desktop shortcut or run `start.bat` in the installation folder.
-2. Open **Settings → Accounts & install** to see which agents are available. Sign in to the provider you want to use. You can start with a single agent.
+2. Open **Settings → Accounts & install** to see which agents are available. Sign in to the provider you want to use. You can start with a single agent. To use an API without installing Codex, go to **Models & permissions**.
 3. Select the agent, choose **Direct**, and send a question. To compare two answers, select a second agent before you send. To try **Debate**, ask a question with a real trade-off, such as “For a small Windows app, should the first release use a portable ZIP or an installer? Consider ease of use and upgrades.”
 
 Starting in 2.2.0, agents are asked to reply in the language of your question. An explicit request takes priority. For example, “请用英语总结这次讨论” asks for an English summary even when the interface is set to Chinese. Choose **Settings → Appearance** to change the interface language. In Roundtable, a built-in project appears as “Roundtable – Codex” in English or “圆桌 – Codex” in Chinese. Switching languages keeps custom project names, folder paths, and chat history intact. External clients may show the folder name or refresh their project list the next time they register a project or restart.
@@ -58,11 +58,34 @@ If Gemini reports an exhausted quota through Antigravity, its card shows the est
 | Agent | Setup |
 |---|---|
 | Claude Code | Sign in to the `claude` CLI and keep the Claude desktop app open. |
-| ChatGPT Codex | Sign in to the Codex desktop app and keep it open. Roundtable finds its bundled Codex executable. |
+| Codex | Keep your desktop setup, use your local Codex sign-in with the app closed, or configure a direct text API. See below. |
 | Gemini | The default connection uses the official Gemini CLI. Sign in with Google when prompted. You can also select Antigravity in settings and keep its desktop app open. |
 | DeepSeek | Use DeepSeek Harness or DSH NEXT. Keep the desktop client open, then choose desktop login in settings or set `DEEPSEEK_API_KEY`. |
 
 Roundtable detects the agents you already have. You can add others later from **Accounts & install**. Select a model, reasoning level, and optional role for each participant. Reuse a combination of agents, roles, and permissions by saving it as a workflow template.
+
+### Connect Codex
+
+Open **Settings → Models & permissions → Codex connection**. Save after the current turn finishes. The connection changes immediately and keeps the same Codex seat.
+
+| Connection | Choose it when |
+|---|---|
+| **Auto-detect** (default) | You already use Codex. An API key reported by `codex login status` or a custom top-level `model_provider` in Codex settings lets you close the desktop app. Other sign-ins keep the desktop requirement. |
+| **Codex desktop** | You want the original behavior with the app open and your existing projects and sessions. |
+| **Local Codex** | You have `codex.exe` with a working sign-in or provider and want to run with the desktop app closed. This keeps Codex file tools, sandbox and local sessions. |
+| **Direct API** | You want to call a text model without installing Codex. Pick Responses or Chat Completions and provide the API base URL, model ID and key. |
+
+**Existing local setup.** Keep your current Codex sign-in. If detection fails, run `codex login status` in your own terminal, check that Roundtable can find `codex.exe`, then choose **Local Codex**. For an installation outside PATH, set `agents.codex.path` in `config.json` to its absolute path. A custom provider can use its own authentication. Launch Roundtable with the same `CODEX_HOME` and provider environment. A configured key is verified by the provider on request.
+
+If you are **setting up API key sign-in for the first time** and your PowerShell environment already contains the key, the official login command is `$env:OPENAI_API_KEY | codex login --with-api-key`. Running it replaces the Codex sign-in. Skip this if your current setup works. See [Codex authentication](https://developers.openai.com/codex/auth/) and [custom providers](https://developers.openai.com/codex/config-advanced/).
+
+**Direct API setup.** For OpenAI, select **Responses** and enter `https://api.openai.com/v1`. For a compatible provider, choose its supported protocol and base URL. Omit `/responses` and `/chat/completions`. Use HTTPS, or HTTP only for a local loopback service. Enter a model ID enabled for your account. After saving, explicitly select **Codex API** in the participant list. Start a new conversation and send a short test question.
+
+- The provider receives meeting text and relevant history, including excerpts shared by other seats. A request can incur charges. Usage and billing are managed by the provider.
+- Direct API accepts text only. Remove attachments and selected paths, and turn off edits for that meeting. To use local files, tools or a Codex project, switch to **Local Codex**. Restore the original connection before resuming an interrupted workflow.
+- Keys are stored in Windows Credential Manager for this Windows user, installation folder and base URL. Settings and meeting records do not store the key. Leave the field blank to reuse a saved key for that address. **Remove saved key** affects only that connection. Changing addresses or uninstalling leaves earlier credentials in Windows. Remove obsolete `Roundtable/Codex/…` entries under **Windows Credentials**. Moving the app to another folder requires entering the key again.
+
+To keep Codex and add another independent participant, follow the [fifth-seat plugin guide](docs/add-ai.md).
 
 ## Files and privacy
 
@@ -74,7 +97,7 @@ Roundtable detects the agents you already have. You can add others later from **
 
 ## Source and contributions
 
-The Python server in `server.py` serves the interface in `static/`. The conversation workflows are in `orchestrator.py`, and `agents.py` connects them to each provider. The Windows desktop host and the installer are built from the C# sources in `host/`.
+The Python server in `server.py` serves the interface in `static/`. The conversation workflows are in `orchestrator.py`, and `agents.py` connects them to each provider. `codex_api.py` manages direct text API requests and Windows credentials. The Windows desktop host and the installer are built from the C# sources in `host/`.
 
 For development, use a Windows machine with Python 3.10 or later. The isolated test runner uses temporary data and simulated agents. [Development and test instructions (中文)](CONTRIBUTING.md) · [Plugin examples](docs/plugin-examples/) · [Full reference (中文)](README.zh-CN.md)
 

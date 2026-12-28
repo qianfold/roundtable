@@ -10,6 +10,7 @@ README.zh-CN.md
 SECURITY.md
 VERSION.json
 agents.py
+codex_api.py
 config.example.json
 cooperation.py
 debate_choices.py
@@ -17,6 +18,7 @@ debate_tie_flow.py
 debate_ties.py
 desktop.py
 evidence.py
+docs/add-ai.md
 docs/images/roundtable-debate.png
 docs/plugin-examples/echo-test.json
 docs/plugin-examples/example_agent.py
@@ -79,6 +81,7 @@ static/vendor/marked.min.js
 static/vendor/purify.min.js
 tests/native_host_checks.cs
 tests/test_agents.py
+tests/test_codex_api.py
 tests/test_deepseek_read_scope.py
 tests/test_debate_ties.py
 tests/test_delete_page.py

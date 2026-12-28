@@ -112,6 +112,59 @@ class ServerTests(unittest.TestCase):
             finally:
                 app.apply_settings({"language": previous})
 
+    def test_codex_settings_are_local_and_switch_without_leaking_keys(self):
+        import codex_api
+        app=self.app
+        before=Path(app.CFG_PATH).read_bytes()
+        old=app.AGENTS["codex"]
+        self.addCleanup(Path(app.CFG_PATH).write_bytes,before)
+        saved={}
+        def put(root,url,key):
+            saved[url]=key
+        options={"base_url":"https://gateway.invalid/v1","protocol":"chat","model":"custom/name"}
+        key="fixture-secret-789"
+        body=dict(codex_backend="direct",codex_api=options,codex_key=key)
+        with patch.dict(app.CFG,app.CFG), patch.dict(app.AGENTS,app.AGENTS), patch.dict(app.MODEL_FIELD,app.MODEL_FIELD), \
+                patch.object(codex_api,"get_key",side_effect=lambda root,url:saved.get(url,"")), \
+                patch.object(codex_api,"set_key",side_effect=put):
+            for bad in [dict(codex_backend="bad"),dict(body,codex_api=dict(options,base_url="http://example.com/v1")),
+                        dict(body,codex_api=dict(options,api_key=key)),dict(body,codex_key="key\nbad")]:
+                code,response=self.request("/api/settings",bad)
+                self.assertEqual(code,400)
+                self.assertNotIn(key,json.dumps(response))
+            self.assertFalse(saved)
+            code,response=self.request("/api/settings",body)
+            self.assertEqual(code,200,response)
+            self.assertTrue(response["settings"]["codex_has_key"])
+            self.assertNotIn(key,json.dumps(response))
+            self.assertEqual(saved[options["base_url"]],key)
+            self.assertNotIn(key,Path(app.CFG_PATH).read_text("utf8"))
+            self.assertIsNot(old,app.ORCH.agents["codex"])
+            self.assertTrue(app.ORCH.agents["codex"].TEXT_ONLY)
+            self.assertNotIn(key,json.dumps(self.request("/api/settings")[1]))
+            self.assertEqual(self.request("/api/run",dict(mode="direct",targets=["codex"],prompt="demo",write=True))[0],400)
+            changed=dict(options,base_url="https://elsewhere.invalid/v1")
+            self.assertEqual(self.request("/api/settings",dict(codex_backend="direct",codex_api=changed))[0],400)
+            revision = response["settings"]["codex_revision"]
+            self.assertTrue(revision)
+            for stale in [{"forget_codex_key":True},
+                          {"forget_codex_key":True,"codex_api":options,"codex_revision":"old"},
+                          {"codex_api":options,"codex_revision":"old","codex_key":"stale"}]:
+                self.assertEqual(self.request("/api/settings",stale)[0],400)
+                self.assertEqual(saved[options["base_url"]],key)
+            self.assertEqual(self.request("/api/settings",dict(forget_codex_key=True,codex_api=options,codex_revision=revision))[0],200)
+            self.assertFalse(saved[options["base_url"]])
+            self.assertEqual(self.request("/api/settings",{"codex_backend":"local"})[0],200)
+            self.assertEqual(app.ORCH.agents["codex"].backend,"local")
+
+    def test_english_add_ai_guide(self):
+        app=self.app
+        with tempfile.TemporaryDirectory() as temp, patch.dict(app.CFG,{"language":"en"}):
+            p=Path(temp)/"add-ai.md"
+            p.write_text("Guide in English",encoding="utf8")
+            with patch.object(app,"ADD_AI_GUIDE_EN",str(p),create=True):
+                self.assertEqual(self.request("/api/guide/add-ai")[1]["text"],"Guide in English")
+
     def test_plugins_and_add_ai_guide(self):
         self.assertEqual(self.request("/api/plugins", token=False)[0], 403)
         code, r = self.request("/api/plugins")

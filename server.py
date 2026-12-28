@@ -24,13 +24,16 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-from agents import AUTH, PLUGIN_REPORT, SESSIONS, Agent, build_agents, running_processes, gemini_backend
+from agents import AUTH, PLUGIN_REPORT, SESSIONS, Agent, build_agents, make_codex, running_processes, gemini_backend
+from contextlib import nullcontext
+import codex_api
 from orchestrator import DeleteFailed, IsolationBaselineRequired, Orchestrator, browser_rounds, configured_rounds
 import desktop
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # 设置页“接入新 AI”里显示的指南（随程序发布）；样例插件在 docs\plugin-examples\
 ADD_AI_GUIDE = os.path.join(ROOT, "docs", "接入新AI.md")
+ADD_AI_GUIDE_EN = os.path.join(ROOT, "docs", "add-ai.md")
 TOKEN = secrets.token_urlsafe(32)
 JSON_LIMIT = 1024 * 1024
 UPLOAD_LIMIT = 50 * 1024 * 1024
@@ -44,6 +47,7 @@ DEFAULT_CFG = {
     "auto_exit": True,
     # Gemini 走哪条路：cli = 官方 Gemini CLI（新装默认）；antigravity = Antigravity 本地进程（要开着 Antigravity）
     "gemini_backend": "cli",
+    "codex_backend": "auto",
     "language": "zh",          # 界面语言：zh 中文 / en English（安装时选，设置里能改）
     "agents": {
         "claude": {"path": "", "allow_bash": False, "allow_mcp": [], "model": ""},
@@ -130,6 +134,10 @@ def current_settings():
     return {
         "default_mode": CFG.get("default_mode") if CFG.get("default_mode") in MODES else "direct",
         "gemini_backend": gemini_backend(CFG),
+        "codex_backend": CFG.get("codex_backend", "auto"),
+        "codex_revision": getattr(AGENTS.get("codex"), "connection_id", ""),
+        "codex_api": {k: (CFG.get("codex_api") or {}).get(k, v) for k,v in codex_api.DEFAULTS.items()},
+        "codex_has_key": bool(getattr(AGENTS.get("codex"), "TEXT_ONLY", False) and AGENTS["codex"].check_login()),
         "timeout": int(CFG.get("timeout", DEFAULT_CFG["timeout"])),
         "port": int(CFG.get("port", 8765)),
         "browser": CFG.get("browser") if CFG.get("browser") in BROWSERS else "window",
@@ -141,6 +149,38 @@ def current_settings():
                            **{f: bool(a.get(k, {}).get(f)) for f in ag.SETTINGS})
                    for k, ag in AGENTS.items()},
     }
+
+
+def _codex_update(body, new):
+    backend = body.get("codex_backend", CFG.get("codex_backend","auto"))
+    if backend not in codex_api.MODES:
+        raise RequestError("Codex 接法无效")
+    new["codex_backend"] = backend
+    key = body.get("codex_key", "")
+    forget = body.get("forget_codex_key", False)
+    revision = getattr(AGENTS.get("codex"), "connection_id", "")
+    if "codex_revision" in body and body["codex_revision"] != revision:
+        raise RequestError(codex_api.CHANGED)
+    if (not isinstance(key,str) or type(forget) is not bool or
+            (key and (forget or not re.fullmatch(r"[!-~]{1,2048}",key)))):
+        raise RequestError("API 密钥格式无效")
+    if backend != "direct":
+        if key or forget or "codex_api" in body:
+            raise RequestError("请先选择 API 直连")
+        return None
+    try:
+        options = codex_api.validate_settings(body.get("codex_api",CFG.get("codex_api")))
+        new["codex_api"] = options
+        if forget and (not revision or body.get("codex_revision") != revision
+                       or body.get("codex_api") != CFG.get("codex_api")):
+            raise RequestError("只能移除当前地址已保存的密钥")
+        url = options["base_url"]
+        old = codex_api.get_key(ROOT,url)
+        if not key and not old and not forget:
+            raise RequestError(codex_api.KEY_REQUIRED)
+        return (url,old,key) if key or forget else None
+    except (ImportError, ValueError) as exc:
+        raise RequestError(codex_api.VAULT_ERROR if isinstance(exc,ImportError) else str(exc)) from None
 
 
 def apply_settings(body):
@@ -200,19 +240,39 @@ def apply_settings(body):
             upd[f] = v[f]
         if upd:
             agent_new[k] = upd
-    with _CFG_LOCK:
+    switch = bool({"codex_backend","codex_api","codex_key","forget_codex_key"}.intersection(body))
+    orch = globals().get("ORCH")
+    with _CFG_LOCK, (orch._get_lock() if switch and orch else nullcontext()):
+        if switch and orch and any(j.state=="running" and "codex" in j.targets for j in orch.jobs.values()):
+            raise RequestError("Codex 仍在工作，请等本轮结束再切换接法。")
+        credential = _codex_update(body,new) if switch else None
         with open(CFG_PATH, encoding="utf-8-sig") as f:
             disk = json.load(f)  # 以磁盘上的为底，保留手动加的其他字段
         disk.update(new)
         disk.setdefault("agents", {})
         for k, upd in agent_new.items():
             disk["agents"].setdefault(k, {}).update(upd)
-        save_cfg(disk)
+        if credential:
+            url, old_secret, secret = credential
+            try:
+                codex_api.set_key(ROOT,url,secret)
+            except (ImportError,ValueError):
+                raise RequestError(codex_api.VAULT_ERROR) from None
+        try:
+            save_cfg(disk)
+        except Exception:
+            if credential:
+                codex_api.set_key(ROOT,url,old_secret)
+            raise
         # 写盘成功后再改内存：智能体和调度器引用的是同一批 dict，原地更新马上生效
         language_changed = "language" in new and new["language"] != ui_language()
         CFG.update(new)
         for k, upd in agent_new.items():
             CFG["agents"][k].update(upd)
+        if switch:
+            AGENTS["codex"] = make_codex(CFG)
+            MODEL_FIELD["codex"] = AGENTS["codex"].MODEL_FIELD
+            AUTH.clear("codex")
     if language_changed:
         threading.Thread(target=sync_project_titles, daemon=True).start()
     restart = []
@@ -654,11 +714,12 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/plugins":
             self._json(plugins_status())
         elif u.path == "/api/guide/add-ai":
+            english = ui_language() == "en"
             try:
-                with open(ADD_AI_GUIDE, encoding="utf-8-sig") as f:
+                with open(ADD_AI_GUIDE_EN if english else ADD_AI_GUIDE, encoding="utf-8-sig") as f:
                     self._json({"text": f.read()})
             except OSError:
-                self._json({"text": "", "error": "找不到指南文件 docs\\接入新AI.md"})
+                self._json({"text": "", "error": "Missing docs/add-ai.md" if english else "找不到指南文件 docs\\接入新AI.md"})
         elif u.path == "/api/memory":
             self._json(ORCH.memory_state(limit=200000))
         elif u.path == "/api/templates":
@@ -903,6 +964,11 @@ class H(BaseHTTPRequestHandler):
             if lead not in targets:
                 raise RequestError("主持人或作者必须是所选成员")
             files = string_list(body.get("files", []), "files")
+            if "codex" in targets and getattr(AGENTS["codex"], "TEXT_ONLY", False):
+                if write or files or body.get("paths"):
+                    raise RequestError(codex_api.TEXT_ONLY)
+                if not AGENTS["codex"].check_login():
+                    raise RequestError(codex_api.KEY_REQUIRED)
             conv = body.get("conv")
             if conv is not None and not isinstance(conv, str):
                 raise RequestError("conv 必须是对话 ID")
@@ -912,6 +978,8 @@ class H(BaseHTTPRequestHandler):
                 raise RequestError("roles 必须是 {智能体: 不超过 200 字的角色说明}")
             roles = {k: v.strip() for k, v in roles.items() if k in targets and v.strip()}
             opts = {"write": write, "lead": lead, "rounds": rounds, "models": models}
+            if "codex" in targets:
+                opts["codex_revision"] = body.get("codex_revision", "")
             opts.update(meeting_options(body, mode))
             if roles:
                 opts["roles"] = roles
@@ -1322,6 +1390,7 @@ def accounts_status(timeout=20):
                 logged = False
         p = INSTALLS.get(a.key)
         return {"key": a.key, "label": a.label, "short": a.short or a.label, "color": a.color,
+                "connection": a.connection_kind() if hasattr(a, "connection_kind") else "",
                 "installed": installed, "logged_in": logged,
                 "logout": a.logout_kind() if installed else None,
                 "can_login": bool(installed and (a.login_command() or type(a).start_login is not Agent.start_login)),

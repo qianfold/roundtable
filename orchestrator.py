@@ -23,6 +23,7 @@ import debate_tie_flow
 import panel
 import evidence
 import cooperation
+import codex_api
 from debate_choices import CHECK_INSTRUCTIONS, ChoiceAgenda, confirmation, protocol_lines
 from tools.attachment_scope import SelectedFiles
 from tools.zip_materials import prepare_zip_materials
@@ -1179,6 +1180,14 @@ class Orchestrator:
         with self._get_lock():
             if getattr(self, "closing", False):
                 raise ValueError("服务正在关闭，不能再发送")
+            if "codex_revision" in opts_copy:
+                if opts_copy.pop("codex_revision") != getattr(self.agents.get("codex"), "connection_id", ""):
+                    raise ValueError(codex_api.CHANGED)
+            if "codex" in unique_targets and getattr(self.agents.get("codex"), "TEXT_ONLY", False):
+                if files_copy or selected_paths or opts_copy.get("write"):
+                    raise ValueError(codex_api.TEXT_ONLY)
+                options = self.agents["codex"].options
+                opts_copy["direct_api"] = dict(options)
             job = self.jobs.get(conv_id) if conv_id else None
             if conv_id and not job:
                 raise ValueError("这个对话不存在了")
@@ -1460,6 +1469,8 @@ class Orchestrator:
         if job.opts.get("decision_context"):
             t = (f"【此前的任务及待决问题】\n{job.opts['decision_context']}\n\n"
                  f"【用户本次回复】\n{t}\n\n结合本次回复继续；若用户改变任务，以最新指令为准。")
+        if job.opts.get("direct_api"):
+            return t
         mem = self.read_memory()
         if mem:
             # 项目级共享记忆：四家都要知道的长期约定，每次都带上（文件在共享工作区，谁都能改）
@@ -1598,6 +1609,12 @@ class Orchestrator:
         write = job.opts.get("write", False) if write is None else write
         agent = self.agents[key]
         deepseek_opening = getattr(prompt, "deepseek_debate_opening", False)
+        if key == "codex":
+            route = getattr(agent, "options", None) if getattr(agent, "TEXT_ONLY", False) else None
+            if job.opts.get("direct_api") != route:
+                raise AgentError("Codex 接法或地址已变更，请恢复原设置后续跑，或开始新一轮。")
+            if route and (write or job.files or job.opts.get("paths")):
+                raise AgentError(codex_api.TEXT_ONLY)
         deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
         model = model_override or (job.opts.get("models") or {}).get(key) or agent.default_model()
         with job.lock:

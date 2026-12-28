@@ -1143,7 +1143,11 @@ class Agent:
         if write and scoped_files and not getattr(self, "SCOPED_FILE_WRITES", False):
             raise AgentError(f"{self.label} 没有可核验的单文件写入边界。可上传副本到工作区，或换一个支持限定写入目录的席位。")
         model = model or self.default_model()
-        check_model(model)
+        if getattr(self, "TEXT_ONLY", False):
+            if model != self.default_model():
+                raise AgentError("API 模型已更改，请重新选择模型。")
+        else:
+            check_model(model)
         key = self.session_key(model)
         store = sessions or SESSIONS
         _LOCAL.store = store
@@ -1613,6 +1617,25 @@ class CodexAgent(Agent):
     _assigned = set()               # 本次运行里已经挂进项目的会话
     _projects_lock = threading.Lock()
 
+    def __init__(self, cfg, backend="auto"):
+        super().__init__(cfg)
+        self.backend = backend
+        self._login_kind = ""
+        self._login_at = None
+        self._login_lock = threading.Lock()
+
+    @staticmethod
+    def _home():
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+    def connection_kind(self):
+        if self._config("model_provider") not in ("", "openai"):
+            return "provider"
+        return self._login_kind or "unknown"
+
+    def _api_auth(self):
+        return self.connection_kind() in ("provider", "api_key")
+
     def sync_project_title(self, folder):
         exe = self.find()
         if exe:
@@ -1726,8 +1749,18 @@ class CodexAgent(Agent):
     def find(self):
         if self.cfg.get("path"):
             return self.cfg["path"]
-        exe = shutil.which("codex")
+        exe = shutil.which("codex.exe") or shutil.which("codex")
         if exe:
+            if Path(exe).suffix.lower() in (".cmd", ".bat"):
+                # npm may expose only a command shim. Launch the native binary directly when possible.
+                scope = Path(exe).parent / "node_modules" / "@openai"
+                arch, target = (("arm64", "aarch64") if os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() == "arm64"
+                                else ("x64", "x86_64"))
+                package = "codex-win32-" + arch
+                for folder in (scope / "codex" / "node_modules" / "@openai" / package, scope / package, scope / "codex"):
+                    binary = folder / "vendor" / (target + "-pc-windows-msvc") / "codex" / "codex.exe"
+                    if binary.is_file():
+                        return str(binary)
             return exe
         # Codex 桌面版自带的 CLI，目录名里带哈希，取最新的一个
         base = os.path.expandvars(r"%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe")
@@ -1737,7 +1770,7 @@ class CodexAgent(Agent):
     # 值写成 “模型@推理强度”，推理强度通过 -c model_reasoning_effort 传入；会话只按模型区分
     def _families(self):
         try:
-            with open(os.path.expanduser(r"~\.codex\models_cache.json"), encoding="utf-8") as f:
+            with (self._home() / "models_cache.json").open(encoding="utf-8-sig") as f:
                 data = json.load(f)
             fams = [{"base": m["slug"], "label": m.get("display_name") or m["slug"],
                      "levels": [l.get("effort") if isinstance(l, dict) else l
@@ -1746,6 +1779,18 @@ class CodexAgent(Agent):
                     for m in data.get("models", []) if m.get("visibility") == "list"]
         except Exception:
             fams = []
+        # Providers can expose models that are not in the desktop catalogue.
+        configured = self.cfg.get("model") or self._config("model")
+        if configured:
+            base, _, effort = configured.partition("@")
+            effort = effort or self._config("model_reasoning_effort")
+            if SAFE_TOKEN.fullmatch(base) and (not effort or SAFE_TOKEN.fullmatch(effort)):
+                current = next((f for f in fams if f["base"] == base), None)
+                if current is None:
+                    fams.insert(0,dict(base=base,label=base,levels=[effort] if effort else [],
+                                       default=effort,sep="@"))
+                elif effort and effort not in current["levels"]:
+                    current["levels"].append(effort)
         return fams or [{"base": "gpt-5.6-sol", "label": "GPT-5.6-Sol",
                          "levels": ["low", "medium", "high"], "default": "medium", "sep": "@"}]
 
@@ -1756,13 +1801,17 @@ class CodexAgent(Agent):
     def status(self, procs=None):
         s = super().status(procs)
         s["families"] = self._families()
+        s["connection"] = self.connection_kind()
+        s["backend"] = self.backend
         return s
 
     def _config(self, key):
         try:
-            with open(os.path.expanduser(r"~\.codex\config.toml"), encoding="utf-8") as f:
+            with (self._home() / "config.toml").open(encoding="utf-8-sig") as f:
                 for line in f:
-                    m = re.match(rf'\s*{key}\s*=\s*"([^"]+)"', line)
+                    if line.lstrip().startswith("["):
+                        break
+                    m = re.match(rf"""\s*{key}\s*=\s*["']([^"']+)["']\s*(?:#.*)?$""", line)
                     if m:
                         return m.group(1)
         except Exception:
@@ -1784,11 +1833,22 @@ class CodexAgent(Agent):
 
     def running(self, procs):
         # Codex 桌面版（WindowsApps\OpenAI.Codex_*）；排除我们自己调用的 %LOCALAPPDATA%\OpenAI\Codex\bin\codex.exe
+        if self.backend == "local":
+            return True, ""
+        if self.backend == "auto":
+            if self._login_at is None or time.monotonic() - self._login_at > 60:
+                with self._login_lock:
+                    if self._login_at is None or time.monotonic() - self._login_at > 60:
+                        self.refresh_login(timeout=5)
+            if self._api_auth():
+                return True, ""
         ok = any("\\openai.codex_" in p for p in procs)
         return ok, "" if ok else "Codex 桌面版没有在后台打开，打开后几秒内自动恢复"
 
     def usage(self, max_age=60):
         """通过 app-server 的 account/rateLimits/read 查额度（不调用模型），缓存 60 秒。"""
+        if self._api_auth():
+            return {"ok": False, "note": "API 用量和费用请在服务商后台查看。"}
         u = USAGE.get("codex")
         if not u or time.time() - u.get("at", 0) > max_age:
             with self._usage_lock:
@@ -1843,9 +1903,16 @@ class CodexAgent(Agent):
         return None
 
     def _ask(self, prompt, workspace, write, timeout, handle, model, key):
-        if self.cfg.get("use_exec"):
-            return self._ask_exec(prompt, workspace, write, timeout, handle, model, key)
-        return self._ask_app_server(prompt, workspace, write, timeout, handle, model, key)
+        invoke = self._ask_exec if self.cfg.get("use_exec") else self._ask_app_server
+        try:
+            return invoke(prompt, workspace, write, timeout, handle, model, key)
+        except (AgentCancelled, AgentTimeout):
+            raise
+        except AgentError as error:
+            if self._api_auth() and (_AUTH_PATTERNS["codex"].search(str(error)) or
+                    re.search(r"\b(?:401|403)\b|api[ _-]?key|authorization:|bearer ", str(error), re.I)):
+                raise AgentError("本机 Codex 的 API 验证失败，请检查本机登录、服务商配置和模型权限。") from None
+            raise
 
     @staticmethod
     def _check_sandbox(res, write, method):
@@ -2008,9 +2075,14 @@ class CodexAgent(Agent):
                     pass
 
     def check_login(self, timeout=30):
-        """codex login status：已登录时输出“Logged in using …”，未登录时退出码非 0、提示 Not logged in。"""
+        """Keep only the credential type. New CLI status output may contain a masked key."""
+        self._login_at = time.monotonic()
+        self._login_kind = ""
         exe = self.find()
         if not exe:
+            return None
+        if self.connection_kind() == "provider":
+            # A custom model provider may use its own auth instead of the OpenAI login.
             return None
         try:
             r = subprocess.run([exe, "login", "status"], capture_output=True, timeout=timeout,
@@ -2020,15 +2092,29 @@ class CodexAgent(Agent):
         text = (r.stdout + r.stderr).decode("utf-8", "replace")
         if re.search(r"not logged in|no (?:credentials|auth)|logged out", text, re.I):
             return False
+        if r.returncode == 0 and re.search(r"API key configured|logged in using (?:an? )?API key", text, re.I):
+            self._login_kind = "api_key"
+            return True
         if r.returncode == 0 and re.search(r"logged in", text, re.I):
+            self._login_kind = "chatgpt"
             return True
         return None
 
+    def refresh_login(self, timeout=30):
+        result = super().refresh_login(timeout)
+        if self.connection_kind() == "provider":
+            AUTH.clear(self.key)
+        return result
+
     def login_command(self):
+        if self._api_auth():
+            return None
         exe = self.find()
         return [exe, "login"] if exe else None   # 弹出浏览器登录 ChatGPT 账号
 
     def logout_command(self):
+        if self._api_auth():
+            return None
         return [self.find(), "logout"]
 
     def rename(self, sid, name) -> bool:
@@ -4224,13 +4310,119 @@ def gemini_backend(cfg: dict) -> str:
     return b if b in ("cli", "antigravity") else "antigravity"
 
 
+class CodexApiAgent(Agent):
+    """The Codex seat using a text API directly, without the local Codex runtime."""
+    key, label, short, color = "codex", "Codex · API", "Codex API", "#10a37f"
+    INSTALLABLE = False
+    TEXT_ONLY = True
+    backend = "direct"
+    MODEL_FIELD = "api_model"
+
+    def __init__(self, cfg, options):
+        super().__init__(cfg)
+        import codex_api
+        self.connection_id = uuid.uuid4().hex
+        self.options = dict(options) if isinstance(options, dict) else {}
+        self.error = ""
+        try:
+            self.options = codex_api.validate_settings(self.options)
+        except ValueError as e:
+            self.error = str(e)
+
+    def connection_kind(self):
+        return "direct"
+
+    def session_key(self, model):
+        return "codex|direct|" + model
+
+    def find(self):
+        return "API"
+
+    def models(self):
+        return [self.default_model()] if self.default_model() else []
+
+    def default_model(self):
+        return self.options.get("model", "") if not self.error else ""
+
+    def _key(self):
+        import codex_api
+        if self.error:
+            return ""
+        try:
+            return codex_api.get_key(ROOT, self.options["base_url"])
+        except (ValueError, ImportError):
+            return ""
+
+    def check_login(self, timeout=30):
+        return bool(self._key())
+
+    def refresh_login(self, timeout=30):
+        AUTH.clear(self.key)
+        return self.check_login()
+
+    def running(self, procs):
+        import codex_api
+        return (True, "") if self.check_login() else (False, self.error or codex_api.KEY_REQUIRED)
+
+    def status(self, procs=None):
+        info = super().status(procs)
+        info.update(connection="direct", backend="direct", text_only=True, connection_id=self.connection_id)
+        return info
+
+    def usage(self):
+        return {"ok":False,"note":"API 用量和费用请在服务商后台查看。"}
+
+    def _ask(self, prompt, workspace, write, timeout, handle, model, key):
+        import codex_api
+        if write or _extra_dirs() or _worktree() or getattr(_LOCAL, "read_paths", None):
+            raise AgentError(codex_api.TEXT_ONLY)
+        secret = self._key()
+        if not secret:
+            raise AgentError(self.error or codex_api.KEY_REQUIRED)
+        request = dict(key=secret, options=self.options, prompt=prompt, timeout=timeout)
+        # Use the existing process handle for timeouts and cancellation. No secrets on the command line.
+        cmd = [sys.executable, "-I", "-B", os.path.join(ROOT, "codex_api.py")]
+        try:
+            out, _ = _run(cmd, json.dumps(request), ROOT, timeout, handle)
+            result = json.loads(out)
+        except (AgentTimeout, AgentCancelled):
+            raise
+        except (AgentError, ValueError):
+            raise AgentError("API 请求未完成，请检查连接和配置。") from None
+        if result.get("text"):
+            _stats().update(result.get("usage", {}))
+            return result["text"]
+        if result.get("error") == "timeout":
+            raise AgentTimeout("API 请求超时")
+        code = result.get("status")
+        if code in (401,403):
+            raise AgentError(f"API 身份验证失败（HTTP {code}），请核对地址、密钥和模型权限。")
+        if code:
+            raise AgentError(f"API 请求失败（HTTP {code}），请检查协议、模型 ID 和服务商额度。")
+        if result.get("error") == "incomplete":
+            raise AgentError("API 未返回完整的文本答复，本次未交稿。")
+        raise AgentError("API 请求未完成，请检查连接和配置。")
+
+
+def make_codex(cfg):
+    options = cfg.setdefault("agents", {}).setdefault("codex", {})
+    backend = cfg.get("codex_backend", "auto")
+    if backend == "direct":
+        seat = CodexApiAgent(options, cfg.get("codex_api"))
+    else:
+        seat = CodexAgent(options, backend)
+    seat.app_config = cfg
+    return seat
+
+
 def build_agents(cfg: dict) -> dict[str, Agent]:
     """按登记的适配器建出各家。cfg["agents"][key] 的 dict 直接交给适配器引用（设置页改了马上生效）。"""
     if not PLUGIN_REPORT.get("_done"):
         load_plugins()           # 第一次建时顺便加载 plugins 文件夹里的插件
     a = cfg.setdefault("agents", {})
     skip = "antigravity" if gemini_backend(cfg) == "cli" else "gemini"
-    members = {cls.key: cls(a.setdefault(cls.key, {})) for cls in ADAPTERS if cls.key != skip}
+    members = {cls.key: (make_codex(cfg) if cls is CodexAgent else cls(a.setdefault(cls.key, {})))
+               for cls in ADAPTERS if cls.key != skip}
     for member in members.values():
         member.app_config = cfg
     return members

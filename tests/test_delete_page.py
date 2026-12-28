@@ -40,7 +40,8 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_column_scroll", "ui_member_notices", "ui_legacy_card_owner", "ui_muted_contrast", "ui_composer_fit", "ui_login", "ui_file_chips", "ui_chip_scope",
          "ui_interrupted_agent_clock", "ui_quota_review", "ui_quota_review_en", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved",
-         "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en"]
+         "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en",
+         "ui_codex_api", "ui_codex_api_en", "ui_plugin_guide_en", "ui_workflow_messages_en"]
 BOOT = r"""
 <script>
 const fixture = (() => {
@@ -133,6 +134,22 @@ const fixture = (() => {
     const path = new URL(url, location.href).pathname;
     // 在线心跳和设置不算进被测操作（不计数、不影响“请求是否结束”的判断）
     if (path === "/api/ping") return Response.json({ok:true,app_mode:false});
+    if (scenario.startsWith("ui_codex_api") || scenario==="ui_plugin_guide_en") {
+      if (path==="/api/agents") return Response.json({workspace:"test",agents:[{
+        key:"codex",label:"Codex",short:"Codex",color:"#444",available:true,running:true,
+        models:["provider/demo"],default_model:"provider/demo",text_only:true,connection_id:"demo"
+      }]});
+      if (path==="/api/settings") {
+        if (opts.method==="POST") submitted=JSON.parse(opts.body);
+        const settings={default_mode:"direct",timeout:900,port:8765,gemini_backend:"cli",browser:"app",
+          auto_exit:true,agents:{},codex_backend:"auto",codex_api:{protocol:"responses",model:"",base_url:"https://api.openai.com/v1"}};
+        if (submitted) Object.assign(settings,{codex_backend:submitted.codex_backend,codex_api:submitted.codex_api,codex_has_key:true});
+        return Response.json({settings,options:{},restart:[]});
+      }
+      if (path==="/api/accounts") return Response.json({accounts:[{key:"codex",label:"Codex",installed:true,connection:"api_key",logged_in:true}]});
+      if (path==="/api/plugins") return Response.json({dir:"C:/apps/plugins",loaded:[{file:"echo-test.json",key:"echo-test",label:"Echo",kind:"json"}],errors:[]});
+      if (path==="/api/guide/add-ai") return Response.json({text:"# Add an AI\nTest with echo-test.json"});
+    }
     // 登录按钮：/api/login 打开登录，/api/auth/check 第二次查询时报告已登录
     if (path === "/api/file") { (stages.fileCalls = stages.fileCalls || []).push(JSON.parse(opts.body)); return Response.json({ok:true}); }
     if (path === "/api/image" && scenario === "ui_chip_scope") {
@@ -335,6 +352,45 @@ const fixture = (() => {
   }
   async function uiCase(){
     const el = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+    if (scenario==="ui_workflow_messages_en") {
+      const probe=["初选提案 · sample（2 秒）","独立验收 2","全员评选","分工执行 / codex","制定分工",
+        "方案及分工已就绪，请确认后开始执行。","核验 4 项，待处理 1 项。仅标注复算和原文匹配的项目经过本地检查。",
+        "工作流已完成，修订 1 次。核验依据见证据表。","这一步已处理或会议已更新，请刷新","已达到本次运行的时间预算，进度已保留。"];
+      const missing=probe.filter(x=>/[一-鿿]/.test(window.RT_T(x)));
+      return {scenario,passed:!missing.length&&!uncaught,missing};
+    }
+    if (scenario.startsWith("ui_codex_api") || scenario==="ui_plugin_guide_en") {
+      const optedOut=el('#targets input[value="codex"]')?.checked===false;
+      el("#settingsBtn").click();
+      await until(()=>el("#settings").open,600);
+      const en=scenario.endsWith("_en");
+      if (scenario==="ui_plugin_guide_en") {
+        el('.set-nav [data-page="addai"]').click();
+        await until(()=>el("#addAiGuideBody").textContent.includes("echo-test"),500);
+        const text=el('.set-page[data-page="addai"]').innerText;
+        return {scenario,passed:!/[一-鿿]/.test(text)&&text.includes("echo-test")&&!uncaught,text:text.slice(0,450)};
+      }
+      el('.set-nav [data-page="models"]').click();
+      const mode=el("#setCodex");
+      if (!mode) return {scenario,passed:false};
+      const select=value=>{mode.value=value;mode.dispatchEvent(new Event("change"))};
+      select("local");
+      if (!el("#codexDirect").hidden) return {scenario,passed:false};
+      select("direct");
+      el("#codexApiBase").value="https://example.invalid/v1";
+      el("#codexApiModel").value="provider/demo";
+      el("#codexApiProtocol").value="chat";
+      el("#codexApiKey").value="fixture-only";
+      const panel=el("#codexDirect"), text=el(".codex-settings").innerText;
+      const visible=!panel.hidden&&el("#codexApiKey").type==="password";
+      el("#setSave").click();
+      await until(()=>submitted && !el("#setSave").disabled,1000);
+      const passed=optedOut && !el('#targets input[value="codex"]').checked && visible && submitted?.codex_api?.model==="provider/demo" &&
+        submitted?.codex_api?.protocol==="chat" && submitted?.codex_key==="fixture-only" &&
+        submitted?.codex_backend==="direct" && !el("#codexApiKey").value && !uncaught &&
+        (en ? !/[一-鿿]/.test(text)&&text.includes("Direct API") : text.includes("API 直连"));
+      return {scenario,passed,text:text.slice(0,420),uncaught};
+    }
     if (scenario==="ui_flow_settings") {
       el('[data-m="workflow"]')?.click(); el("#meetingOptions")?.click();
       if (!el("#strategy")) return {scenario,passed:false};
@@ -1104,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif url.path == "/case" and url.query in CASES:
             html = PAGE.read_text(encoding="utf-8").replace("</head>", BOOT + "</head>")
-            if url.query in ("decision_resume_en", "ui_title_en", "ui_quota_review_en", "ui_evidence_en"):
+            if url.query.endswith("_en"):
                 html = html.replace("__ROUNDTABLE_LANG__", "en")
             html = html.replace("</body>", "<script>window.fixtureRun=fixture.run;</script></body>")
         else:

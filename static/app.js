@@ -364,7 +364,7 @@ async function loadAgents(data){
       pick = `<select class="model" data-k="${a.key}" ${dis}>${a.models.map(m => `<option ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>`;
     }
     return `<span class="agent agent-chip ${a.ok ? "" : "off"}" data-k="${a.key}" title="${esc(a.ok ? a.note : a.why)}">
-      <label class="ag-check"><input type="checkbox" value="${esc(a.key)}" ${a.ok ? "checked" : "disabled"}><span class="dot" style="background:${a.ok ? a.color : "#bbb"}"></span>${esc(SHORT[a.key] || a.label)}</label>
+      <label class="ag-check"><input type="checkbox" value="${esc(a.key)}" ${a.ok ? (a.text_only ? "" : "checked") : "disabled"}><span class="dot" style="background:${a.ok ? a.color : "#bbb"}"></span>${esc(SHORT[a.key] || a.label)}</label>
       <button type="button" class="ag-model" data-k="${a.key}" title="选模型、看会话和用量"></button>
       <span class="alert-dot" data-k="${a.key}"></span>
       <div class="popover" data-k="${a.key}" hidden>
@@ -412,7 +412,7 @@ function chipLabels(){
   });
 }
 // ---------- 各家应用是否开着：定时和切回窗口时重新检查，变了就原地更新（不用刷新页面）----------
-const agentSig = list => list.map(a => [a.key, a.available, a.running, a.available ? a.running_note : a.note, !!(a.auth && a.auth.bad)].join(":")).join("|");
+const agentSig = list => list.map(a => [a.key, a.available, a.running, a.backend, a.connection, a.connection_id, a.default_model, a.available ? a.running_note : a.note, !!(a.auth && a.auth.bad)].join(":")).join("|");
 // ---------- 登录：右上角“需要登录”→【登录】按钮 ----------
 const authWarned = new Set(), loginWaiting = new Set();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -491,6 +491,15 @@ async function loadAccounts(){
       if (!a.logout && a.logged_in === true)
         note = "这家没有退出登录的命令，换账号请在它自己的界面里操作";
     }
+    if (a.key==="codex" && a.installed && ["direct","provider","api_key"].includes(a.connection)) {
+      const t=meetingText, direct=a.connection==="direct";
+      const saved=direct ? a.logged_in : a.connection==="api_key";
+      state=saved ? t("已配置密钥","Key configured") : direct ? t("待设置","Setup needed") : t("本机服务商","Local provider");
+      note=direct ? t("API 直连 · 仅文本。在“模型与权限”管理密钥。","Direct API · Text only. Manage the key under Models & permissions.") :
+        t("沿用本机 Codex 配置，实际请求时验证。","Uses local Codex settings. The provider verifies requests.");
+      cls=saved?"ok":"unknown";
+      btns=[];
+    }
     return `<div class="acct-row" data-k="${esc(a.key)}"><span class="acct-icon" style="background:${esc(a.color)}"></span>
       <span class="acct-name">${name} 账号${a.plugin ? ` <span class="tag" title="来自插件 ${esc(a.plugin)}">插件</span>` : ""}</span><span class="acct-state ${cls}">${esc(state)}</span>
       <span class="acct-note" title="${esc(note)}">${esc(note)}</span><span class="acct-btns">${btns.join("")}</span></div>`;
@@ -539,10 +548,15 @@ async function refreshAgentStatus(force){
 // 重新生成参会条，保留勾选和主持人：原来就可用的保持原样；刚变可用的默认勾上；变不可用的灰掉、取消勾选
 async function rebuildAgents(data){
   const checked = new Set(selected()), had = new Set(agents.filter(a => a.ok).map(a => a.key));
+  const oldConnection=agents.find(a=>a.key==="codex")?.connection_id;
   const lead = $("#lead").value;
   await loadAgents(data);
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => {
-    if (!cb.disabled) cb.checked = had.has(cb.value) ? checked.has(cb.value) : true;
+    if (cb.disabled) return;
+    const seat=agents.find(a=>a.key===cb.value);
+    cb.checked = seat?.text_only
+      ? had.has(cb.value) && checked.has(cb.value) && oldConnection===seat.connection_id
+      : had.has(cb.value) ? checked.has(cb.value) : true;
   });
   syncLead();
   if (selected().includes(lead)) $("#lead").value = lead;
@@ -1069,6 +1083,7 @@ $("#f").onsubmit = async e => {
                   models: Object.fromEntries(targets.filter(k => choices[k]).map(k => [k, choices[k]])), conv: cur,
                   roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
                   isolate: mode === "collab" && $("#write").checked && $("#isolate").checked};
+    if (targets.includes("codex")) body.codex_revision=agents.find(a=>a.key==="codex")?.connection_id || "";
     await Promise.all([...files, ...paths].map(settled));
     const selectedPaths = paths.filter(entry => !entry.removed && owner.paths.includes(entry));
     const invalid = selectedPaths.find(entry => entry.error);
@@ -1128,6 +1143,10 @@ function sendBlocker(){
     return draft.files.length || draft.paths.length ? "只有附件还不够：请再写一句要怎么处理它们" : "先写下要说的内容再发送";
   const n = selected().length;
   if (!n) return "至少选一个智能体";
+  if (selected().includes("codex") && agents.some(a=>a.key==="codex" && a.text_only)
+      && (draft.files.length || draft.paths.length || ($("#write").checked && mode!=="debate")))
+    return meetingText("Codex API 直连只支持文本。请移除附件并关闭写入，或切换到本机 Codex。",
+                       "Direct API is text only. Remove attachments and disable writing, or select Local Codex.");
   if (mode === "workflow" && n < 2) return meetingText("工作流至少需要两个成员","Select at least two seats for a workflow.");
   if (["review", "pipeline", "debate"].includes(mode) && n < 2) return "互审、接力和辩论至少要选两个智能体";
   return "";
@@ -1264,13 +1283,15 @@ function addEvent(ev){
     collapsible = true;
   } else if (ev.agent === "system" && String(ev.text).startsWith("待你决定\n")) {
     d.innerHTML = '<div class="hd"><b>待你决定</b></div><div class="body" data-no-i18n></div>';
-    d.querySelector(".body").textContent = ev.text.slice("待你决定\n".length);
+    const question = ev.text.slice("待你决定\n".length);
+    d.querySelector(".body").textContent = window.RT_LABEL?.(question) ?? question;
   } else if (ev.agent === "system" && ev.kind !== "error" && ev.kind !== "notice" && (String(ev.text).includes("\n") || String(ev.text).length > 140)) {
     // 较长的系统说明（比如派发清单）：折叠成一行
     d.classList.add("step");
-    const first = String(ev.text).split("\n")[0];
+    const [first, ...rest] = String(ev.text).split("\n");
+    const explanation = [window.RT_LABEL?.(first) ?? first, ...rest].join("\n");
     d.innerHTML = `<details class="step-box"><summary><span class="sum-text">${esc(first)}</span><span class="time">${time}</span></summary>` +
-      `<div class="step-body">${esc(ev.text)}</div></details>`;
+      `<div class="step-body">${esc(explanation)}</div></details>`;
   } else {
     d.innerHTML = (isAgent || ev.kind === "error"
         ? `<div class="hd">${isAgent ? avatar(ev.agent) : ""}<span class="who">${who}</span><span class="stage">${esc(ev.title || "")}</span><span class="time">${time}</span></div>` : "") +
@@ -1645,7 +1666,7 @@ function renderMeetingProgress(job){
   }
   for (const row of job.ratings || []) {
     const box = add(target,"details");
-    add(box,"summary", t("独立评分和作者","Scores and authors") + " · " + row.round);
+    add(box,"summary", t("独立评分和作者","Scores and authors") + " · " + (window.RT_T?.(row.round) ?? row.round));
     for (const [ref,author] of Object.entries(row.authors || {})) {
       const scores = Object.entries(row.scores[ref] || {}).map(([k,n])=>label(k) + " " + n + "/10");
       add(box,"p",ref+" · "+label(author)+"  /  "+(scores.join(" · ") || t("无有效评分","No valid scores")));
@@ -2016,6 +2037,46 @@ async function loadSettings(){
   try { settingsData = await apiJson("/api/settings"); } catch(e){ settingsData = null; }
   return settingsData;
 }
+function syncCodexSettings(){
+  const t=meetingText, mode=$("#setCodex").value, direct=mode==="direct";
+  const s=settingsData?.settings || {};
+  const stored=!!s.codex_has_key && $("#codexApiBase").value.trim().replace(/\/+$/,"")===s.codex_api?.base_url;
+  $("#codexDirect").hidden=!direct;
+  $("#codexForget").hidden=!stored;
+  $("#codexApiKey").placeholder=stored?t("留空沿用已保存的密钥","Leave blank to reuse the saved key"):t("输入密钥","Enter API key");
+  $("#codexVaultHint").textContent=t("保存后，密钥将存入此电脑的 Windows 凭据管理器，仅用于此 API 地址。费用由服务商收取。",
+    "Save stores the key in Windows Credential Manager for this API address on this computer. Provider fees apply.");
+  $("#codexModeHint").textContent={
+    auto:t("使用已配置的 API 密钥或本机服务商时，无需打开 Codex 桌面版。其他登录沿用桌面模式。",
+           "A configured API key or local provider works without the Codex desktop app. Other sign-ins use desktop mode."),
+    desktop:t("打开 Codex 桌面版后即可参会，沿用原来的项目和会话。",
+              "Keep the Codex desktop app open to use your existing projects and conversations."),
+    local:t("使用本机 codex.exe 和已有登录或服务商配置。可关闭桌面版，保留文件工具和沙箱。",
+            "Use your local codex.exe with its existing sign-in or provider. Files and sandboxing work with the desktop app closed."),
+    direct:t("无需安装 Codex。仅支持文本，选中此席会向指定服务商发送会议文字和相关历史。请填写基础地址，不含 /responses 或 /chat/completions。",
+             "No Codex installation required. Text only. Selecting this seat sends meeting text and relevant history to the provider. Omit /responses or /chat/completions from the base URL.")
+  }[mode];
+  const row=$('#setModels select[data-k="codex"]')?.closest("label");
+  if (row) row.hidden=direct;
+  const resident=$('#setExtra input[data-k="codex"]')?.closest("label");
+  if (resident) resident.hidden=direct;
+}
+$("#setCodex").onchange=()=>{ $("#codexApiKey").value="";syncCodexSettings(); };
+$("#codexApiBase").oninput=()=>{ $("#codexApiKey").value="";syncCodexSettings(); };
+$("#settings").addEventListener("close",()=>{$("#codexApiKey").value="";});
+$("#codexForget").onclick=async()=>{
+  if (!await ui.confirm(meetingText("移除此 API 地址在本机保存的密钥？不会注销本机 Codex。",
+                                    "Remove the saved key for this address? Your local Codex sign-in stays intact."))) return;
+  try {
+    const s=settingsData.settings;
+    const r=await apiJson("/api/settings",{method:"POST",body:JSON.stringify({
+      forget_codex_key:true,codex_api:s.codex_api,codex_revision:s.codex_revision
+    })});
+    settingsData.settings=r.settings; $("#codexApiKey").value="";syncCodexSettings();
+    await rebuildAgents();
+    $("#setMsg").textContent=meetingText("密钥已移除","Key removed");
+  } catch(e){ $("#setMsg").textContent=e.message; }
+};
 function fillSettings(){
   const d = settingsData, s = d.settings;
   $("#setModels").innerHTML = Object.entries(d.options).map(([k, o]) =>
@@ -2033,6 +2094,12 @@ function fillSettings(){
     .map(([f, label]) => `<label class="set"><span></span><span><input type="checkbox" class="set-extra" data-k="${esc(k)}" data-f="${esc(f)}" ${s.agents[k]?.[f] ? "checked" : ""}> ${esc(label)}</span></label>`)).join("");
   $("#setMode").value = s.default_mode;
   $("#setGemini").value = s.gemini_backend || "antigravity";
+  $("#setCodex").value=s.codex_backend || "auto";
+  $("#codexApiBase").value=s.codex_api?.base_url || "https://api.openai.com/v1";
+  $("#codexApiModel").value=s.codex_api?.model || "";
+  $("#codexApiProtocol").value=s.codex_api?.protocol || "responses";
+  $("#codexApiKey").value="";
+  syncCodexSettings();
   $("#setTimeout").value = s.timeout;
   $("#setBrowser").value = s.browser;
   const win = $("#setBrowser").querySelector('option[value="window"]');
@@ -2120,6 +2187,19 @@ $("#setSave").onclick = async () => {
   const all = {default_mode: $("#setMode").value, gemini_backend: $("#setGemini").value, timeout: $("#setTimeout").valueAsNumber, port: +$("#setPort").value,
                browser: $("#setBrowser").value, auto_exit: $("#setAutoExit").checked};
   const body = Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== before[k]));
+  const connection=$("#setCodex").value;
+  if (connection!==(before.codex_backend || "auto")) body.codex_backend=connection;
+  if (connection==="direct") {
+    const config={base_url:$("#codexApiBase").value.trim(),protocol:$("#codexApiProtocol").value,model:$("#codexApiModel").value.trim()};
+    if (body.codex_backend || Object.keys(config).some(k=>config[k]!==before.codex_api?.[k])) body.codex_api=config;
+    if ($("#codexApiKey").value.trim()) {
+      body.codex_key=$("#codexApiKey").value.trim();
+      body.codex_api=config;
+    }
+    delete agentsBody.codex;
+  }
+  const connectionChanged=!!(body.codex_backend||body.codex_api||body.codex_key);
+  if (connectionChanged) body.codex_revision=before.codex_revision || "";
   if (Object.keys(agentsBody).length) body.agents = agentsBody;
   $("#setSave").disabled = true;
   try {
@@ -2127,6 +2207,11 @@ $("#setSave").onclick = async () => {
     settingsData.settings = r.settings;
     // 改了默认模型：清掉本页记住的选择，按新的默认显示
     const changed = Object.keys(r.settings.agents).filter(k => r.settings.agents[k].model !== before.agents[k]?.model);
+    if (connectionChanged){
+      changed.push("codex");
+      $("#codexApiKey").value="";
+      if (await loadSettings()) fillSettings();
+    }
     if (changed.length) {
       try { const saved = JSON.parse(localStorage.getItem("models") || "{}"); changed.forEach(k => delete saved[k]);
             localStorage.setItem("models", JSON.stringify(saved)); } catch(e){}

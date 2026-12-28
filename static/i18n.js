@@ -12,6 +12,101 @@
 
   // 中文片段 -> 英文。按“最长优先”整段替换；短片段只在前后都不是汉字时才换，避免把别的词拆开。
   const D = {
+    "Codex 接入方式": "Codex connection",
+    "自动识别（推荐）": "Auto-detect (recommended)",
+    "Codex 桌面版": "Codex desktop",
+    "本机 Codex（沿用现有登录）": "Local Codex (existing sign-in)",
+    "API 直连（仅文本）": "Direct API (text only)",
+    "接口协议": "API protocol",
+    "API 基础地址": "API base URL",
+    "模型 ID": "Model ID",
+    "API 密钥": "API key",
+    "移除已保存的密钥": "Remove saved key",
+    "接入新 AI": "Add another AI",
+    "圆桌预留了插件接口：把一个描述文件放进圆桌文件夹的": "Place a plugin file in the",
+    "里，重启圆桌，新的 AI 就会出现在右上角和参会名单里。大多数命令行 AI 不用写代码，照下面的指南填一份 JSON 就行。": "folder and restart Roundtable. The new agent will appear in the status bar and participant list. Most command-line tools only need a JSON file. See the guide below.",
+    "打开插件文件夹": "Open plugins folder",
+    "打开样例文件夹": "Open examples folder",
+    "新 AI 接入指南（完整）": "How to add another AI",
+    "已加载": "Loaded",
+    "没加载": "Could not load",
+    "命令行插件": "CLI plugin",
+    "Python 插件": "Python plugin",
+    "插件文件夹里还没有插件。": "The plugins folder is empty.",
+    "插件文件夹：": "Plugins folder: ",
+    "（加好或改了插件，要重启圆桌才生效）": " (Restart Roundtable after adding or changing a plugin.)",
+    "插件": "Plugin",
+    "来自插件 ": "From plugin ",
+    "初选提案": "Initial proposal",
+    "初选评选": "Initial vote",
+    "全员提案": "Full panel proposal",
+    "全员评选": "Full panel vote",
+    "快速核对": "Quick check",
+    "初选": "Initial vote",
+    "全员": "Full panel",
+    "制定分工": "Assign tasks",
+    "分工执行": "Assigned task",
+    "整合成果": "Integration",
+    "独立验收": "Independent verification",
+    "工作流修订": "Workflow revision",
+    "独立评分": "Independent scores",
+    "初选评审": "Initial review",
+    "方案及分工已就绪，请确认后开始执行。": "The proposal and assignments are ready. Confirm to start work.",
+    "评选未得到足够有效票，请选择采用的提案或保留现状。": "The vote was inconclusive. Select a proposal or leave the meeting on hold.",
+    "提案未收齐，可只补缺席成员。": "Some proposals are missing. Retry only the missing seats.",
+    "两席未选出一致方案，扩大评选范围。": "The first two seats disagreed. Inviting the full panel.",
+    "分工无效、遗漏成员或写入范围重叠，未派发执行。可重新制定分工。": "The plan is invalid, omits a seat or has overlapping write scopes. No work was dispatched. Retry planning.",
+    "分工未全部完成，已保留成功步骤。缺少：": "Completed work was saved. Missing assignments: ",
+    "整合未完成，可从汇总步骤继续。": "Integration did not finish. Resume from integration.",
+    "核验未收齐，可补做缺失的验收。": "Some checks are missing. Retry those checks.",
+    "修订未完成，已保留原稿和验收意见。": "The revision did not finish. The previous draft and findings are saved.",
+    "核验报告": "Verification report",
+    "未收到格式有效的核验报告": "No valid verification report was received",
+    "未找到可供核验的成果。": "No deliverable was found to verify.",
+    "核验尚有未决项，请查看证据表。": "Some issues remain unresolved. See the verification table.",
+    "核验已完成，请查看各项依据。": "Verification is complete. See the evidence for each check.",
+    "已达到本次运行的时间预算，进度已保留。": "The time budget for this run was reached. Progress is saved.",
+    "作者写、其他人挑错、作者改": "The author drafts and revises after peer feedback.",
+    "作者先做，其他人轮流接着改": "The author starts, then peers take turns revising.",
+    "Codex 接入设置已更改，请刷新页面后重新选择。": "The Codex connection changed. Refresh and select the seat again.",
+    "这一步已处理或会议已更新，请刷新": "This step is complete or the meeting changed. Refresh to continue.",
+    "已揭晓作者。评分仅供比较，选稿按正式表决。": "Authors revealed. Scores are advisory. The vote determines the selection.",
+    "未收到有效评分": "No valid scores",
+    "工作流至少需要两个成员": "Select at least two seats for a workflow.",
+    "正式选票": "Official votes",
+    "时间预算须为 0 到 1440 的整数": "The time budget must be an integer from 0 to 1440.",
+    "运行策略无效": "Invalid strategy",
+    "有成员未加载，请先恢复原成员": "Restore the missing participants first.",
+    "请选择本轮候选提案": "Choose a proposal from this round.",
+    "超时，已保留未完成的回复，本次未交稿。": "Timed out. The partial reply is saved but does not count as a submission.",
+    "原任务已经完成，请只补齐核验": "The task is already complete. Retry only the missing checks.",
+    "可单独重试。": "You can retry this seat.",
+    "已保留未完成的回复。尚未交稿：": "Partial replies were saved. Missing submissions: ",
+    "快速核对未取得可直接执行的共同结论，扩大到全部所选席位，复用已有初稿。": "The quick check did not settle on an actionable draft. Inviting all selected seats and reusing existing drafts.",
+    "定稿核对": "Final draft check",
+    "Codex 接法无效": "Invalid Codex connection",
+    "本机 Codex 的 API 验证失败，请检查本机登录、服务商配置和模型权限。": "Local Codex API authentication failed. Check your local sign-in, provider settings and model access.",
+    "Codex API 配置格式错误": "Invalid Codex API configuration",
+    "请填写有效的 API 模型 ID": "Enter a valid API model ID.",
+    "API 地址无效": "Invalid API address",
+    "请填写 API 基础地址，不要包含密钥、查询参数或完整请求路径。": "Enter an API base URL without credentials, query parameters or a full request path.",
+    "API 地址须使用 HTTPS，只有本机回环地址可以使用 HTTP。": "Use HTTPS. HTTP is allowed only for loopback addresses.",
+    "API 密钥格式无效": "Invalid API key format",
+    "请先选择 API 直连": "Select Direct API first.",
+    "只能移除当前地址已保存的密钥": "Only the saved key for the current address can be removed.",
+    "Codex 仍在工作，请等本轮结束再切换接法。": "Wait for the current Codex turn to finish before switching connections.",
+    "Codex API 直连只支持文本。请移除附件并关闭写入，或切换到本机 Codex。": "Direct API is text only. Remove attachments and disable writing, or select Local Codex.",
+    "请在设置的“模型与权限”中为此 API 地址保存密钥。": "Save a key for this API address under Settings → Models & permissions.",
+    "无法访问 Windows 凭据管理器，请检查当前 Windows 用户的凭据服务。": "Windows Credential Manager is unavailable. Check the Credential Manager service.",
+    "API 用量和费用请在服务商后台查看。": "Check usage and billing with the API provider.",
+    "API 请求未完成，请检查连接和配置。": "The API request failed. Check your connection and settings.",
+    "API 请求超时": "The API request timed out.",
+    "API 未返回完整的文本答复，本次未交稿。": "The API did not return a complete text reply. This seat did not submit.",
+    "API 模型已更改，请重新选择模型。": "The API model changed. Select the model again.",
+    "Codex 接法或地址已变更，请恢复原设置后续跑，或开始新一轮。": "The Codex connection changed. Restore its previous settings to resume or start a new turn.",
+    "Codex 桌面版没有在后台打开，打开后几秒内自动恢复": "Open the Codex desktop app or select Local Codex in Settings.",
+    "在这里查看登录状态或安装缺少的智能体。Codex 支持沿用本机登录，也可以在【模型与权限】中配置 API 直连。": "Check sign-in status or install missing agents here. Codex can use your local sign-in or a direct API connection in Models & permissions.",
+    "右上角和参会条只显示检测到装好的 AI。想用这里没有的编程 AI（命令行工具），看左边的【接入新 AI】。": "Only available agents appear in the status bar and participant list. Choose Add another AI for other command-line tools.",
     "自动工作流": "Automated workflow", "工作流": "Workflow", "返工上限": "Revisions",
     "协作选项": "Options", "匿名评审": "Blind review", "证据核验": "Verify evidence",
     "派发前确认": "Confirm assignments", "策略": "Strategy", "时间预算（分钟）": "Time budget (min)",
@@ -441,7 +536,6 @@
     "外观与排版": "Appearance",
     "启动与服务": "Startup & service",
     "账号与安装": "Accounts & install",
-    "每家一行：装了的显示登录状态和【登录】/【退出登录】，没装的点【安装】（官方渠道 winget / npm，会打开一个安装窗口）。登录都在浏览器里完成，圆桌不碰你的账号和密码。": "One row per agent: installed ones show their sign-in status with Sign in / Sign out; missing ones have Install (official winget / npm, opens an installer window). Sign-in happens in your browser; Roundtable never touches your accounts or passwords.",
     "正在检查… / Checking…": "Checking…",
     "重新检查": "Refresh",
     "账号": "account",
@@ -655,6 +749,19 @@
     const m = s.match(BI);
     if (m) return m[1] + (lang === "en" ? m[3] : m[2]) + m[4];
     if (lang !== "en") return s;
+    s = s.replace(/核验 (\d+) 项，待处理 (\d+) 项。仅标注复算和原文匹配的项目经过本地检查。/g,
+                  "Checks: $1. Open issues: $2. Only calculations and exact quotes were verified locally.")
+         .replace(/工作流已完成，修订 (\d+) 次。核验依据见证据表。/g,
+                  "Workflow complete. Revisions: $1. See the verification table for evidence.")
+         .replace(/已用完 (\d+) 次返工，仍有 (\d+) 个未决项。本次未通过验收。/g,
+                  "Revision limit reached ($1). $2 issues remain. Verification did not pass.")
+         .replace(/快速模式先由 2\/(\d+) 席核对，有分歧时扩大到全部席位。/g,
+                  "Quick starts with 2/$1 seats and expands to the full panel on disagreement.")
+         .replace(/API 身份验证失败（HTTP (\d+)），请核对地址、密钥和模型权限。/g,
+                  "API authentication failed (HTTP $1). Check the base URL, key and model access.")
+         .replace(/API 请求失败（HTTP (\d+)），请检查协议、模型 ID 和服务商额度。/g,
+                  "API request failed (HTTP $1). Check the protocol, model ID and available quota.")
+         .replace(/（(\d+) 秒）/g, " ($1 s)");
     const t = s.trim();
     if (Object.prototype.hasOwnProperty.call(D, t)) return s.replace(t, D[t]);
     return s.replace(RE, (x, off, str) => {
@@ -696,6 +803,7 @@
   }
 
   window.ROUNDTABLE_LANG = lang;
+  window.RT_LABEL = s => lang === "en" && Object.prototype.hasOwnProperty.call(D, s) ? D[s] : s;
   window.RT_T = tr;   // 给弹窗（桌面窗口的原生对话框）、标题等用
   // 中文模式也要处理“中文 / English”双语提示，所以两种语言都挂上
   function start() {

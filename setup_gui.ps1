@@ -88,7 +88,7 @@ $T = @{
         working = '正在处理，请稍候…（可能要几分钟）'
         done_ok = '完成！'; done_bad = '没有完成，看下面标红的项目和详细信息。'
         todo = '还需要你自己做（登录只能本人来）：'
-        no_todo = '本机没有找到编程智能体。装好任意一家（Claude Code、Codex、Gemini CLI、DeepSeek Harness）后，打开圆桌会自动用上。'
+        no_todo = '本机未找到编程智能体。安装任意一家后圆桌会自动识别，也可以在“模型与权限”中配置 Codex API 直连（仅文本）。'
         need_zip = '请先选择安装包文件'
         confirm_cancel = '安装还在进行，确定要停下吗？'
         close_update = '更新仍在进行。关闭进度窗口并让更新在后台完成吗？'
@@ -111,7 +111,7 @@ $T = @{
         working = 'Working, please wait… (this can take a few minutes)'
         done_ok = 'All done!'; done_bad = 'Not finished. See the items marked red and the details.'
         todo = 'Left for you to do (only you can sign in):'
-        no_todo = 'No coding agents were found on this PC. Install any of them (Claude Code, Codex, Gemini CLI, DeepSeek Harness) and Roundtable picks it up automatically.'
+        no_todo = 'No local agents found. Install an agent or set up the text-only Codex Direct API in Models & permissions.'
         need_zip = 'Choose the package file first'
         confirm_cancel = 'Setup is still running. Stop it?'
         close_update = 'The update is still running. Close this window and let it finish in the background?'
@@ -131,7 +131,7 @@ $KeyEn = [ordered]@{ '界面语言' = 'Language'; '系统' = 'Windows'; 'Python 
 $StateEn = @{ '正常' = 'OK'; '已装' = 'Installed'; '跳过' = 'Skipped'; '缺' = 'Missing'; '失败' = 'Failed' }
 $LoginEn = @{
     claude = 'In Roundtable, click "Sign in" next to Claude and sign in to your Anthropic account in the browser; also sign in to the Claude desktop app (it must be open).'
-    codex = 'Open the ChatGPT / Codex desktop app and sign in with your ChatGPT account.'
+    codex = 'Use the Codex desktop app, your local Codex sign-in or a text-only Direct API in Models & permissions.'
     gemini = 'In Roundtable, click "Sign in" next to Gemini and finish the Google sign-in in your browser (or set GEMINI_API_KEY yourself).'
     antigravity = 'Open Antigravity and sign in with your Google account; then pick Antigravity under Settings → Gemini backend.'
     deepseek = 'Open DeepSeek Harness and sign in; then tick "use the desktop login" in Roundtable settings (or set DEEPSEEK_API_KEY).'

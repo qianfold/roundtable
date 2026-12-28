@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-圆桌是 Windows 上的本地桌面应用，把已安装的 **Claude Code**、**ChatGPT Codex**、**Gemini** 和 **DeepSeek Harness** 放进同一场对话。可以向一个成员提问，让多位成员分工，或安排一位起草、其他成员互审。辩论模式会保留各轮发言和表决结果。各成员使用你自己的服务商账号。
+圆桌是一款 Windows 桌面应用，让 **Claude Code、Codex、Gemini、DeepSeek 和插件接入的 AI** 在同一场对话中协作。你可以对比独立回答、匿名评审草稿、辩论方案，也可以让工作流自动分工、整合与核验。各席使用你自己的服务商账号。Codex 支持桌面版、沿用本机 API 登录和直接调用文本 API。
 
 ## 下载 / Download
 
@@ -47,13 +47,36 @@
 | Windows 10 / 11（64 位） | 桌面窗口用系统自带的 .NET Framework 编译、WebView2 显示 |
 | Python 3.10 以上 | 推荐 3.14（DeepSeek 对话被桌面版占用时能完整复制接续）；依赖见 `requirements.txt` |
 | Claude Code | 命令行 `claude` 已登录；Claude 桌面版开着时 Claude 才显示为在线 |
-| ChatGPT / Codex 桌面版 | 已登录；圆桌自动找到它自带的 `codex.exe` |
+| Codex | 支持桌面版、本机已有登录或 API 直连，见下方接入方式 |
 | Gemini CLI | 官方命令行（`npm install -g @google/gemini-cli`，在设置中点【安装】或用 `install.ps1 -Agents gemini` 安装，缺少 Node.js 时会先安装它）；在圆桌右上角 Gemini 旁点【登录】，在浏览器里用 Google 账号登录一次。新装默认走它 |
 | Antigravity（可选） | 想让 Gemini 走 Antigravity 本地进程时用：⚙ 设置 →“Gemini 走哪条路”选 Antigravity，用的时候要开着它 |
 | DeepSeek Harness 桌面版 | 已登录，开着时 DeepSeek 显示为在线；在 ⚙ 设置里勾“沿用桌面版登录”，或者设环境变量 `DEEPSEEK_API_KEY` |
 | 或：社区版 DSH NEXT | 和官方版合在 DeepSeek 一栏，装哪个用哪个（同一套 dsh 命令行、同一个 `~/.dsh`，会话互通）。两个都装了时用开着的那个；都开着或都没开时默认官方版，⚙ 设置里可以勾“优先用 DSH NEXT” |
 
-四家不必都装。Claude、Codex、DeepSeek 以及选用 Antigravity 的 Gemini 需要对应桌面应用开着。官方 Gemini CLI 只需命令行可用并已登录。
+四家不必都装。Claude、DeepSeek 和选用 Antigravity 的 Gemini 需要对应桌面应用开着。官方 Gemini CLI 只需命令行可用并已登录。
+
+### Codex 接入方式
+
+打开 **设置 → 模型与权限 → Codex 接入方式**，等本轮结束后保存即可生效。四种接法共用原来的 Codex 席位。
+
+| 接法 | 适用情况 |
+|---|---|
+| **自动识别**（默认） | 沿用已有配置。`codex login status` 显示已配置 API 密钥，或本机 Codex 顶层配置使用自定义 `model_provider` 时，可关闭桌面版。其余登录沿用原来的桌面要求。 |
+| **Codex 桌面版** | 保持原来的操作习惯，打开客户端，沿用已有项目和会话。 |
+| **本机 Codex** | 已有可用的 `codex.exe` 和登录或服务商配置，希望关掉桌面版后继续用本机文件工具、沙箱和会话。 |
+| **API 直连** | 没装 Codex 也可以用。选择 Responses 或 Chat Completions，填写 API 基础地址、模型 ID 和密钥。仅支持文本。 |
+
+**本机已经能用 Codex**。保留现有登录即可。若自动识别失败，可在自己的终端里运行 `codex login status`，确认圆桌能找到 `codex.exe`，然后选【本机 Codex】。程序不在 PATH 时，可在 `config.json` 的 `agents.codex.path` 中填写它的绝对路径。自定义服务商可能单独鉴权，启动圆桌时请沿用相同的 `CODEX_HOME` 和服务商环境变量。“已配置密钥”表示本机有配置，服务商会在发请求时验证。
+
+**首次用 API 密钥登录本机 Codex**，且 PowerShell 环境里已设置相应变量时，可以按官方方式运行 `$env:OPENAI_API_KEY | codex login --with-api-key`。该命令会改变当前登录，已有可用登录时跳过。详见 [Codex 登录说明](https://developers.openai.com/codex/auth/) 和 [自定义服务商配置](https://developers.openai.com/codex/config-advanced/)。
+
+**直接配置 API**。使用 OpenAI 时，协议选 Responses，基础地址填 `https://api.openai.com/v1`。使用兼容服务商时，按对方文档选择协议和地址，去掉末尾的 `/responses` 或 `/chat/completions`。地址须使用 HTTPS，本机回环服务可用 HTTP。模型 ID 填自己的账号有权限使用的型号。保存后，在参会条手动勾选 **Codex API**，新建对话，发一句简短问题试用。
+
+- 参会文字和相关历史会发给指定服务商，包括其他成员引用的内容。请求可能产生费用，用量和账单在服务商后台查看。
+- 直连仅支持文本。请移除附件和所选路径，关闭本轮的【允许改文件】。需要操作本机文件、调用工具或续接 Codex 项目时，请选【本机 Codex】。暂停的工作流应恢复原接法后再续跑。
+- 密钥由当前用户的 Windows 凭据管理器保管，按安装目录和基础地址区分。配置文件和会议记录里不保存密钥。同一地址留空可以沿用已保存的密钥。【移除已保存的密钥】只影响当前地址。改地址或卸载后，旧凭据仍在 Windows 中。可在【Windows 凭据】中按服务地址核对后移除旧的 `Roundtable/Codex/…` 条目。移动安装目录后需要重新填写密钥。
+
+要保留 Codex 并另外加一席，可参照[第五席插件指南](docs/接入新AI.md)。
 
 ### 界面语言（中文 / English）
 
@@ -68,7 +91,7 @@
 
 - 没装：【安装】——打开安装窗口，用官方渠道（winget / npm）只装这一家，装好后这一行自动变成“已安装”。
 - 装了没登录：【登录】——在浏览器里打开登录页，登录好后自动变成“已登录”；没登成功会提示，再点一次就行。
-- 已登录：【退出登录】——Claude Code、Codex 在后台直接退出；DeepSeek、Antigravity 会打开它们的应用，在里面退出账号；
+- 已登录：【退出登录】——Claude Code、使用 ChatGPT 登录的 Codex 在后台直接退出；DeepSeek、Antigravity 会打开它们的应用，在里面退出账号；
   Gemini CLI 没有退出登录的命令，点【退出登录】会删掉它的 Google 登录文件 `~/.gemini/oauth_creds.json`（只删这一个文件、不读内容）。
 
 ## 启动和退出
@@ -116,7 +139,7 @@
 - **输入坞**：上面一行是各家的参会条（勾选是否参加；点模型名弹出模型 / 强度选择、会话名、额度和上下文，额度 ≤30% 时亮黄点、≤10% 亮红点）；
   下面是输入框（随内容自动增高）和工具条：＋（选文件、选文件夹、上传、粘贴路径，**Ctrl+L** 直接粘贴路径）、
   模式（直接 / 分工 / 互审 / 辩论）、主持 / 作者 / 主席与轮数、🔒 只读 ↔ ✏️ 允许改文件、◔ 用量总览、发送（任务运行时旁边出现 ■ 停止）。
-- **在线和登录状态**：需要桌面应用的席位会在应用启动后变亮。官方 Gemini CLI 不需要打开桌面应用，未登录时点【登录】即可在浏览器里完成 Google 登录。Claude 和 Codex 也可从这里登录；选择 Antigravity 或 DeepSeek 桌面登录时，按提示到对应应用里完成。
+- **在线和登录状态**：需要桌面应用的席位会在应用启动后变亮。官方 Gemini CLI 不需要打开桌面应用，未登录时点【登录】即可在浏览器里完成 Google 登录。Claude 和使用 ChatGPT 登录的 Codex 也可从这里登录；选择 Antigravity 或 DeepSeek 桌面登录时，按提示到对应应用里完成。
 - 外观（主题、字号、阅读宽度、并行回答排法）在 ⚙ 设置 →“外观与排版”里也能改，只保存在本机。
 - 所有依赖（Markdown、公式、代码高亮）都内置在 `static/vendor/`，断网也能正常显示。
 
@@ -211,13 +234,13 @@ Word / Excel / PowerPoint（直接解析 .docx、.xlsx、.pptx；旧 .xls 由 xl
 
 ### 允许改文件
 
-勾选后，Claude 使用 `acceptEdits`，Codex 和 DeepSeek 使用 `workspace-write`，官方 Gemini CLI 从 `plan` 切到 `auto_edit`。Antigravity 靠任务指令约束读写。辩论全程只读，互审中负责挑错的席位也只读。Claude 的命令权限在设置里单独开启。
+勾选后，Claude 使用 `acceptEdits`，本机 Codex 和 DeepSeek 使用 `workspace-write`，官方 Gemini CLI 从 `plan` 切到 `auto_edit`。Antigravity 靠任务指令约束读写。辩论全程只读，互审中负责挑错的席位也只读。Claude 的命令权限在设置里单独开启。
 
-只读任务中的 Claude 默认关闭网页搜索和抓取，可在设置中单独允许。Codex 的只读会话关闭网页搜索，并向原生沙箱请求限制网络。调用模型本身仍需联系对应服务商。Codex 的只读协议没有按目录指定可读范围的字段，Antigravity 和自定义插件也各有自己的权限机制。处理保密文件时，请按所选后端的实际权限决定可用席位。
+只读任务中的 Claude 默认关闭网页搜索和抓取，可在设置中单独允许。本机 Codex 的只读会话关闭网页搜索，并向原生沙箱请求限制网络。调用模型本身仍需联系对应服务商。Codex 的只读协议没有按目录指定可读范围的字段，Antigravity 和自定义插件也各有自己的权限机制。处理保密文件时，请按所选后端的实际权限决定可用席位。
 
 ### 额度和上下文
 
-点参会条上的模型名，或输入坞右下角的 ◔ 用量，可以看账号剩余额度和下次刷新时间（Codex 自动查询；Claude 发一次任务后显示，或点“查询额度”；
+点参会条上的模型名，或输入坞右下角的 ◔ 用量，可以看账号剩余额度和下次刷新时间（Codex 订阅自动查询，API 用量在服务商后台查看。Claude 发一次任务后显示，或点“查询额度”；
 Antigravity 没有公开接口），以及这个对话的上下文占用和缓存命中率。DeepSeek 是按量付费，显示的是账户余额（充值 + 赠送），旁边有充值链接。
 
 ## 设置
@@ -255,7 +278,7 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
 
 - **Claude Code**：`claude -p`，会话开在 `圆桌claude` 文件夹，同时放行共享工作区和你选的路径。
   勾“允许改文件”时可以使用 `allow_mcp` 里列出的 MCP。
-- **Codex**：通过 `codex app-server`（桌面版用的同一套协议），会话开在 `圆桌codex` 文件夹，并关联到 Codex 桌面版中的圆桌项目。
+- **本机 Codex / 桌面版**：通过 `codex app-server`（桌面版用的同一套协议），会话开在 `圆桌codex` 文件夹，并关联到 Codex 桌面版中的圆桌项目。
   你在 Codex 桌面版里点开某条对话时，桌面版会占住它；圆桌再续接时会自动“分叉”一条（名字带“（续）”），内容完整带过去。`codex.use_exec: true` 可退回 `codex exec` 方式。
 - **Gemini（官方 CLI，新装默认）**：`gemini -p -o json`，在 `圆桌gemini` 文件夹运行，只读用 `--approval-mode plan`，允许改文件用 `auto_edit`，`--include-directories` 放行共享工作区和你选的路径；新会话 `--session-id`，之后 `--resume` 接着聊。没登录时先提示登录，不会卡住。
 - **Gemini / Antigravity（可选）**：通过 Antigravity 自带的 `language_server.exe agentapi` 发任务，回复从 Antigravity 的对话记录里读取，
@@ -265,6 +288,7 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
   圆桌开的 DeepSeek 对话会自动关联到桌面版侧边栏的圆桌项目（桌面版下次重启后出现）。
   你在桌面版里点开某条对话时，桌面版会占住它；圆桌再续接时会把它完整复制一份接着聊（名字带“（续）”）。余额显示在 ◔ 用量里。
 
+- **Codex API 直连**使用独立文本请求，通过圆桌已有的相关对话补充上下文，无需创建本机 Codex 项目。
 - **其他编程 AI（插件）**：往圆桌文件夹的 `plugins\` 里放一个 `.json`（描述命令行怎么调用，不用写代码）或 `.py`（`Agent` 子类），重启圆桌就会加载。写法见 [docs/接入新AI.md](docs/接入新AI.md)，设置 → 接入新 AI 里也能直接看，并显示每个插件加载成功还是出错。插件接入的 AI 在共享工作区里运行。
 
 项目会自动建好：每家的项目文件夹默认在圆桌文件夹里（`圆桌claude` 等），不存在就建；Codex、Antigravity、DeepSeek 的应用里没有对应项目就自动新建，已经有的（包括手动建的、改过名的）直接沿用。
@@ -282,7 +306,8 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
 | `debate_choices.py` | 选中稿的定稿确认和逐项表决 |
 | `debate_ties.py` / `debate_tie_flow.py` | 四席平票的核验、原稿选择和修订流程 |
 | `agents.py` | 各智能体的适配器、通用命令行适配器 `CliAgent` 和插件加载 |
-| `docs/接入新AI.md` / `docs/plugin-examples/` | 新 AI 接入指南（设置页里能看）和插件样例 |
+| `codex_api.py` | 直连文本 API 和 Windows 凭据管理 |
+| `docs/接入新AI.md` / `docs/add-ai.md` / `docs/plugin-examples/` | 新 AI 接入指南（设置页里能看）和插件样例 |
 | `plugins/` | 你自己加的 AI 插件（本机数据，更新不会动，不进 git） |
 | `static/index.html` | 界面骨架（访问令牌那一行必须留在这里，窗口程序靠它读令牌） |
 | `static/app.css` / `static/app.js` | 界面样式和逻辑 |
