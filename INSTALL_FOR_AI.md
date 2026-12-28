@@ -1,6 +1,6 @@
 # 给 AI 的安装指引
 
-安装或升级请使用 [GitHub Releases](https://github.com/moqianchong/roundtable/releases) 提供的版本。发布页列出了 EXE 和 ZIP 的 SHA-256。
+安装或升级请使用 [GitHub Releases](https://github.com/qianfold/roundtable/releases) 提供的版本。发布页列出了 EXE 和 ZIP 的 SHA-256。
 
 你是帮用户在 **Windows 10 / 11（64 位）** 上安装「圆桌」的编程助手（Claude Code、Codex 等都可以）。
 请按下面的步骤做。每一步都把结果用中文简短告诉用户。

@@ -4,7 +4,7 @@
 
 Roundtable is a Windows desktop app that brings **Claude Code, ChatGPT Codex, Gemini, and DeepSeek Harness** into one conversation. Give them the same question and compare their answers side by side, ask one to review another’s work, or run a debate that records what they agreed on and what still needs your decision. You choose which agents take part and use your own provider accounts.
 
-**[Download for Windows / 下载 Windows 版](https://github.com/moqianchong/roundtable/releases/latest)** · Windows 10 or 11, 64-bit
+**[Download for Windows / 下载 Windows 版](https://github.com/qianfold/roundtable/releases/latest)** · Windows 10 or 11, 64-bit
 
 ![Roundtable showing a sample debate in its English interface](docs/images/roundtable-debate.png)
 
@@ -34,11 +34,20 @@ Starting in 2.2.0, agents are asked to reply in the language of your question. A
 | Mode | What happens |
 |---|---|
 | **Direct** | Each selected agent answers the same prompt independently. |
+| **Workflow** | Agents propose, vote, split the work and integrate it. A separate read-only check can request revisions. |
 | **Split** | A lead assigns tasks, agents work in parallel, and the lead checks and summarizes the results. Writing to a Git repository can use a separate worktree for each agent. |
 | **Review** | One agent drafts while the others review it. In relay mode, each agent improves the previous agent’s result in turn. |
 | **Debate** | Two or more agents answer independently, challenge each other’s reasoning, and vote on proposals. Each agent can approve multiple drafts and mark a first choice. |
 
 Set the review or rebuttal round limit to any positive integer. A review can finish early when all reviewers accept the same draft. A debate can converge on a proposal, ask you for a decision, or reach its round limit. You can inspect the earlier arguments and votes in the same conversation. When a debate question explicitly asks for web research, DeepSeek starts with its available web tools and can check local sources in later steps. If DeepSeek returns only tool-call markup, Roundtable marks the reply as failed. Any public preliminary conclusion appears separately and does not count as a debate response or vote.
+
+In **Options**, Quick starts with two voters and expands on disagreement. Balanced starts with everyone. Rigorous adds a verification pass to debates and requires unanimous proposal selection in Workflow, with manual selection if needed. Blind review randomizes labels and candidate order in fresh voting sessions. It does not remove identities embedded in the content. Scores are advisory. These settings can be saved with a template.
+
+To try Workflow, choose at least two seats, keep write access off and leave **Confirm assignments** on. Review the task list before dispatch. All seats work in the shared workspace. For separate Git worktrees, choose Split. The revision limit includes a final check of the last revision. Quick uses one non-lead reviewer, while Balanced and Rigorous use all non-lead reviewers.
+
+Verification costs additional model calls. The local checks compare quotations against the delivered text and recompute exact decimal arithmetic with parentheses and the four basic operations. Other evidence is reported by reviewers. Check source authenticity, units and assumptions independently.
+
+A time budget of 0 means no per-run limit. A positive budget of up to 1,440 minutes restarts when you resume. Reopen the conversation and use the action under the last message to resume a supported step, fill in a missing review, or continue an unresolved ballot. Sending a new message starts a new turn. Inspect any partial writes before resuming. Isolated worktrees and four-way ties keep their dedicated recovery procedures.
 
 When all seats approve a debate draft, each seat also confirms whether it specifies a single course of action. If the draft still leaves a choice that changes the deliverable, such as PDF or plain text, Roundtable keeps the agreed text and puts each open choice to a vote. A unanimous choice is recorded immediately. Further votes cover only the remaining items. These rounds count toward the rebuttal limit. If the limit is reached with choices still open, Roundtable shows what was decided and asks you about the remaining items.
 

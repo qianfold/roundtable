@@ -1,7 +1,7 @@
 """辩论稿获认可后，逐席确认其中的执行选择，按稳定的选项编号投票。"""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import re
 
 
@@ -85,17 +85,38 @@ class _Item:
     options: list[str]
     selected: str = ""
     votes: list[str] = field(default_factory=list)
+    user_selected: bool = False
 
 
 def _question_key(text):
     # 标点、空白和问法可不同，执行对象须一致。同一节可能有不同的公式、图和表。
+    # Keep numeric boundaries: figures 1, 2 are not figure 12, a scale 1:2 is neither.
+    text = re.sub(r"(?<=\d)\s*[,，、]\s*(?=\d)", "、", text)
+    text = re.sub(r"(?<=\d)\s*[:：]\s*(?=\d)", "∶", text)
+    text = re.sub(r"(?<=\d)\s+(?=\d)", "·", text)
     key = re.sub(r"[\s：:，,？?。]+", "", text)
     return re.sub(r"(?:的)?(?:写法|如何呈现|呈现方式)$", "写法", key)
 
 
 class ChoiceAgenda:
-    def __init__(self):
-        self.items: dict[str, _Item] = {}
+    def __init__(self, saved=None):
+        self.items = {ref: _Item(**row) for ref, row in (saved or {}).items()}
+
+    def snapshot(self):
+        return {ref: asdict(item) for ref, item in self.items.items()}
+
+    def choose(self, selections):
+        remaining = {key for key, item in self.items.items() if not item.selected}
+        if not isinstance(selections, dict) or not remaining or set(selections) != remaining:
+            raise ValueError("请逐项选择全部未决问题")
+        for key in remaining:
+            item = self.items[key]
+            options = {f"{key}/{i}": value for i, value in enumerate(item.options, 1)}
+            value = selections[key]
+            if not isinstance(value, str) or value not in options:
+                raise ValueError("选项已变更，请重新选择")
+            item.selected = options[value]
+            item.user_selected = True
 
     def __bool__(self):
         return bool(self.items)
@@ -118,7 +139,8 @@ class ChoiceAgenda:
         for ref, item in self.items.items():
             if item.selected:
                 index = item.options.index(item.selected) + 1
-                lines.append(f"{ref} {item.question} — 全体选定 {ref}/{index}：{item.selected}")
+                who = "用户" if item.user_selected else "全体"
+                lines.append(f"{ref} {item.question} — {who}选定 {ref}/{index}：{item.selected}")
             else:
                 lines.append(f"{ref} {item.question} — 尚未选定")
                 lines.extend(f"  {ref}/{i}：{option}" for i, option in enumerate(item.options, 1))

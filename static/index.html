@@ -75,6 +75,7 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
         <div class="feed-scroll" id="feedScroll">
           <div class="feed-inner" id="feed"><p class="hint">选择模式和智能体，输入指令，可以拖文件进来。</p></div>
           <section id="tieDecision" class="feed-inner tie-decision" aria-labelledby="tieTitle" hidden></section>
+          <section id="meetingProgress" class="feed-inner meeting-progress" aria-live="polite" hidden></section>
         </div>
         <div class="composer-wrap">
           <div class="task-board" id="taskBoard" hidden></div>
@@ -86,6 +87,16 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
             <div class="path-row" id="pathRow" hidden>
               <input id="pathInput" placeholder="粘贴本机路径后回车，如 D:\我的项目（Ctrl+L）">
               <button class="icon-btn" type="button" id="pathClose" title="收起">×</button>
+            </div>
+            <div id="meetingPanel" class="meeting-panel" hidden>
+              <label class="mini" id="strategyBox">策略<select id="strategy">
+                <option value="quick">快速</option><option value="balanced" selected>均衡</option><option value="rigorous">严谨</option>
+              </select></label>
+              <label class="mini" id="blindBox"><input type="checkbox" id="blind">匿名评审</label>
+              <label class="mini"><input type="checkbox" id="verify">证据核验</label>
+              <label class="mini" id="approveBox"><input type="checkbox" id="approvePlan" checked>派发前确认</label>
+              <label class="mini">时间预算（分钟）<input type="number" id="budget" min="0" max="1440" value="0" step="1"></label>
+              <small id="strategyNote"></small>
             </div>
             <div class="toolbar">
               <div class="left">
@@ -100,7 +111,9 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
                 </div>
                 <div class="seg modes">
                   <button type="button" data-m="direct" class="on" title="同一条指令同时发给选中的智能体，各自独立回答。">直接</button><button type="button" data-m="collab" title="主持人拆分任务 → 各自并行完成自己那份 → 主持人汇总整合。">分工</button><button type="button" data-m="review" title="作者先完成 → 其他人挑错提问 → 作者逐条回应修改，重复若干轮。">互审</button><button type="button" data-m="debate" title="第 1 轮各自回答 → 看到别人的答案后反驳、修正 → 主席综合共识、分歧和立场变化。全程只读。">辩论</button>
+                  <button type="button" data-m="workflow" title="提案、评选、分工、整合、核验与返工">工作流</button>
                 </div>
+                <button class="mini meeting-options" type="button" id="meetingOptions" aria-controls="meetingPanel" aria-expanded="false">协作选项</button>
                 <span class="hint" id="modeHint" hidden></span>
                 <label class="mini" id="leadBox">主持<select id="lead"></select></label>
                 <label class="mini" id="styleBox" hidden title="挑错：作者写、其他人挑错、作者改，来回几轮。接力：作者先做，其他人按勾选顺序一个接一个直接接着改。">方式<select id="reviewStyle">
@@ -192,7 +205,7 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
       <section class="set-page" data-page="collab" hidden>
         <h3>协作偏好</h3>
         <label class="set"><span>默认模式</span><select id="setMode">
-          <option value="direct">直接下达</option><option value="collab">分工合作</option><option value="review">互相审查</option><option value="debate">辩论</option></select></label>
+          <option value="direct">直接下达</option><option value="collab">分工合作</option><option value="review">互相审查</option><option value="debate">辩论</option><option value="workflow">自动工作流</option></select></label>
         <label class="set"><span>单次超时</span><span><input type="number" id="setTimeout" min="0" max="7200" required style="width:90px"> 秒（0 = 不限时，限时可填 60–7200）</span></label>
         <div class="hint">设置限时后，Claude 按最近一次输出计时，最长等待 2 倍时限。Antigravity 按最近一次进展计时，最长等待 4 倍时限。</div>
       </section>

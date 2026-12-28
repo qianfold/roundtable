@@ -89,7 +89,30 @@ os.makedirs(UPLOADS, exist_ok=True)
 AGENTS = build_agents(CFG)
 STARTED_GEMINI_BACKEND = gemini_backend(CFG)   # 换 Gemini 接法要重开圆桌才生效  # 按登记的适配器建；各家直接引用 CFG["agents"][key]：设置页改了马上生效
 ORCH: Orchestrator
-MODES = ("direct", "collab", "review", "debate", "pipeline")
+MODES = ("direct", "collab", "review", "debate", "pipeline", "workflow")
+
+
+def meeting_options(body, mode):
+    settings = {}
+    for field in ("blind", "verify", "approve_plan"):
+        if field in body:
+            if type(body[field]) is not bool:
+                raise RequestError(f"{field} 必须为布尔值")
+            if (field == "verify" or (field == "approve_plan" and mode == "workflow")
+                    or (field == "blind" and mode in ("debate", "workflow"))):
+                settings[field] = body[field]
+    if "strategy" in body and mode in ("debate", "workflow"):
+        if body["strategy"] not in ("quick", "balanced", "rigorous"):
+            raise RequestError("运行策略无效")
+        settings["strategy"] = body["strategy"]
+    if "budget_minutes" in body:
+        minutes = body["budget_minutes"]
+        if type(minutes) is not int or not 0 <= minutes <= 1440:
+            raise RequestError("时间预算须为 0 到 1440 的整数")
+        settings["budget_minutes"] = minutes
+    if mode == "workflow" or settings.get("strategy") == "rigorous":
+        settings["verify"] = True
+    return settings
 # 打开方式：window = 独立桌面窗口（WebView2）；app = 浏览器的应用窗口；default = 默认浏览器标签页
 BROWSERS = ("window", "app", "default")
 try:
@@ -858,6 +881,8 @@ class H(BaseHTTPRequestHandler):
             prompt = prompt.strip()
             if mode not in MODES or not targets or not prompt:
                 return self._json({"error": "需要模式、至少一个智能体和指令"}, 400)
+            if mode == "workflow" and len(targets) < 2:
+                return self._json({"error": "工作流至少需要两个成员"}, 400)
             if mode in ("review", "debate", "pipeline") and len(targets) < 2:
                 return self._json({"error": "互审、辩论和流水线模式至少选两个智能体"}, 400)
             models = body.get("models", {})
@@ -887,6 +912,7 @@ class H(BaseHTTPRequestHandler):
                 raise RequestError("roles 必须是 {智能体: 不超过 200 字的角色说明}")
             roles = {k: v.strip() for k, v in roles.items() if k in targets and v.strip()}
             opts = {"write": write, "lead": lead, "rounds": rounds, "models": models}
+            opts.update(meeting_options(body, mode))
             if roles:
                 opts["roles"] = roles
             if mode == "collab" and body.get("isolate") is True:
@@ -1026,6 +1052,14 @@ class H(BaseHTTPRequestHandler):
                 job = ORCH.retry_summary(u.path.split("/")[3], turn)
             except ValueError as e:
                 return self._json({"error": str(e)}, 404 if str(e) == "对话不存在" else 409)
+            self._json({"job": job.summary()})
+        elif re.fullmatch(r"/api/job/[0-9a-f]+/continue-step", u.path):
+            try:
+                job = ORCH.continue_step(u.path.split("/")[3], body.get("turn"), body.get("stamp"),
+                                         selections=body.get("selections"), proposal=body.get("proposal"),
+                                         substitute=body.get("substitute"))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 409)
             self._json({"job": job.summary()})
         elif re.fullmatch(r"/api/job/[0-9a-f]+/resume-review", u.path):
             turn, round_no, event = body.get("turn"), body.get("round"), body.get("draft_event")
@@ -1223,6 +1257,7 @@ def clean_template(t):
         raise RequestError(f"模板“{name}”的模式无效")
     targets = [k for k in (t.get("targets") or []) if isinstance(k, str) and k in AGENTS]
     out = {"name": name.strip(), "mode": mode, "targets": list(dict.fromkeys(targets))}
+    out.update(meeting_options(t, mode))
     if isinstance(t.get("lead"), str) and t["lead"] in AGENTS:
         out["lead"] = t["lead"]
     if "rounds" in t:

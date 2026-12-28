@@ -39,7 +39,8 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_answer_timeout", "ui_dialog_queue", "ui_dialog_focus", "ui_drawer_left", "ui_drawer_right", "ui_title_en",
          "ui_column_scroll", "ui_member_notices", "ui_legacy_card_owner", "ui_muted_contrast", "ui_composer_fit", "ui_login", "ui_file_chips", "ui_chip_scope",
          "ui_interrupted_agent_clock", "ui_quota_review", "ui_quota_review_en", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
-         "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved"]
+         "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved",
+         "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en"]
 BOOT = r"""
 <script>
 const fixture = (() => {
@@ -59,6 +60,14 @@ const fixture = (() => {
     retryable_reviews:[{agent:"antigravity",turn:2,round:1,event:4}]});
   if (scenario==="ui_title_en") job.title = "完成 · 设置 · 测试";
   const other = {...job, id:"def", title:"other"};
+  if (scenario==="ui_resume_author") Object.assign(job, {mode:"review",state:"needs_input",
+    resume_review:{turn:1,round:2,draft_event:8,author:"codex",write:false}});
+  if (scenario==="ui_resume_options") Object.assign(job, {mode:"debate",state:"needs_input",
+    continuation:{turn:1,stamp:7,kind:"choices",options:{Q1:{question:"格式",options:["PDF","Word"],selected:""}},
+                  ref:"R1",missing:[],write:false}});
+  if (scenario==="ui_evidence_en") Object.assign(job, {mode:"workflow",state:"partial",
+    evidence:[{seat:"codex",claim:"<b>Example</b>",verdict:"support",basis:"fixture",math:"mismatch",
+               equation:"5+1=9",excerpt:"found",unresolved:true}],flow:{phase:"audit",revision:1}});
   const tieCase = scenario.startsWith("ui_tie_");
   if (tieCase) Object.assign(job, {mode:"debate", state:"needs_input", tie_decision:{
     status:"waiting", decision_id:"d1", reason_label:"实质代价/后果权衡",
@@ -147,6 +156,12 @@ const fixture = (() => {
     try {
       if (opts.method === "POST") {
         calls++;
+        if (scenario.startsWith("ui_resume_")) {
+          submitted = {path,...JSON.parse(opts.body)};
+          job.resume_review = job.continuation = null;
+          job.state = "done";
+          return Response.json({job});
+        }
         if (quotaReview && path==="/api/job/abc/retry-review") {
           submitted = JSON.parse(opts.body);
           await hold;
@@ -320,6 +335,36 @@ const fixture = (() => {
   }
   async function uiCase(){
     const el = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+    if (scenario==="ui_flow_settings") {
+      el('[data-m="workflow"]')?.click(); el("#meetingOptions")?.click();
+      if (!el("#strategy")) return {scenario,passed:false};
+      el("#strategy").value="rigorous"; el("#strategy").dispatchEvent(new Event("change"));
+      el("#blind").checked=true; el("#approvePlan").checked=true; el("#budget").value="8";
+      const template=currentTemplate("sample");
+      const correct=template.mode==="workflow" && template.blind && template.approve_plan &&
+                    template.budget_minutes===8 && template.strategy==="rigorous" && template.verify;
+      el('[data-m="direct"]').click();
+      return {scenario,passed:!!(correct && !currentTemplate("sample").blind && !uncaught),correct};
+    }
+    if (scenario==="ui_resume_author") {
+      el("#resumeAuthor")?.click();
+      await until(()=>submitted,450);
+      return {scenario,passed:submitted?.path==="/api/job/abc/resume-review" && submitted?.draft_event===8 &&
+                        submitted?.turn===1 && submitted?.round===2 && !uncaught,submitted};
+    }
+    if (scenario==="ui_resume_options") {
+      const select=el("#meetingProgress select[data-question]");
+      if (!select) return {scenario,passed:false};
+      select.value="Q1/2"; select.dispatchEvent(new Event("change",{bubbles:true})); el("#chooseOptions").click();
+      await until(()=>submitted,450);
+      return {scenario,passed:submitted?.path==="/api/job/abc/continue-step" &&
+          submitted?.selections?.Q1==="Q1/2" && submitted?.stamp===7 && !uncaught,submitted};
+    }
+    if (scenario==="ui_evidence_en") {
+      const contents=el("#meetingProgress")?.textContent || "";
+      return {scenario,passed:contents.includes("<b>Example</b>") && contents.includes("Calculation mismatch") &&
+                         !el("#meetingProgress .claim b") && !uncaught,contents};
+    }
     if (quotaReview) {
       const button = () => el("#feed [data-retry-review]"), slot = "#feed .ev[data-review-card='4']";
       const en = scenario.endsWith("_en");
@@ -1059,7 +1104,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif url.path == "/case" and url.query in CASES:
             html = PAGE.read_text(encoding="utf-8").replace("</head>", BOOT + "</head>")
-            if url.query in ("decision_resume_en", "ui_title_en", "ui_quota_review_en"):
+            if url.query in ("decision_resume_en", "ui_title_en", "ui_quota_review_en", "ui_evidence_en"):
                 html = html.replace("__ROUNDTABLE_LANG__", "en")
             html = html.replace("</body>", "<script>window.fixtureRun=fixture.run;</script></body>")
         else:

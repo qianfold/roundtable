@@ -11,10 +11,12 @@ SECURITY.md
 VERSION.json
 agents.py
 config.example.json
+cooperation.py
 debate_choices.py
 debate_tie_flow.py
 debate_ties.py
 desktop.py
+evidence.py
 docs/images/roundtable-debate.png
 docs/plugin-examples/echo-test.json
 docs/plugin-examples/example_agent.py
@@ -29,6 +31,7 @@ install.ps1
 install_shortcut.ps1
 make_icon.py
 orchestrator.py
+panel.py
 pick_path.py
 requirements.txt
 sandbox_tmp.py
@@ -83,6 +86,7 @@ tests/test_draft_text.py
 tests/test_full_version.py
 tests/test_gemini_quota.py
 tests/test_launch_codex.py
+tests/test_meeting_progress.py
 tests/test_native_host.py
 tests/test_orchestrator.py
 tests/test_prepare_source.py

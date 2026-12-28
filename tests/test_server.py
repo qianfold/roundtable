@@ -184,6 +184,21 @@ class ServerTests(unittest.TestCase):
         body = dict(mode="review", targets=["claude", "claude"], prompt="review")
         self.assertEqual(self.request("/api/run", body)[0], 400)
 
+    def test_advanced_mode_and_templates_validate_options(self):
+        body = dict(prompt="task", mode="workflow", targets=["claude", "codex"], blind=True,
+                    verify=True, strategy="rigorous", approve_plan=True, budget_minutes=5)
+        with patch.object(self.app.ORCH, "start") as start:
+            start.return_value.id, start.return_value.turns = "abc", 1
+            self.assertEqual(self.request("/api/run", body)[0], 200)
+            saved = self.app.clean_template(dict(body, name="sample"))
+            for key in ("blind", "verify", "strategy", "approve_plan", "budget_minutes"):
+                self.assertEqual(start.call_args.args[4][key], body[key])
+                self.assertEqual(saved[key], body[key])
+            for bad in ({"targets": ["claude"]}, {"strategy": "other"}, {"blind": "false"},
+                        {"budget_minutes": -1}, {"budget_minutes": True}, {"approve_plan": 1}):
+                self.assertEqual(self.request("/api/run", dict(body, **bad))[0], 400)
+            self.assertEqual(start.call_count, 1)
+
     def test_unselected_model_is_not_dispatched(self):
         body = dict(prompt="task", targets=["claude"], models={"codex": "stale-model"})
         with patch.object(self.app.ORCH, "start") as start:

@@ -290,6 +290,7 @@ $("#viewSeg").onclick = e => { const v = e.target.dataset?.view; if (v) applyVie
 
 // ---------- 智能体：参会条、模型选择、会话、用量 ----------
 const HINTS = {
+  workflow: "独立提案、评选、分工、整合、核验，按返工上限修订。",
   direct: "同一条指令同时发给选中的智能体，各自独立回答。",
   collab: "主持人拆分任务 → 各自并行完成自己那份 → 主持人汇总整合。",
   review: "作者先完成 → 其他人挑错提问 → 作者逐条回应修改，重复若干轮。",
@@ -297,7 +298,7 @@ const HINTS = {
   pipeline: "互审 · 接力：作者先做，其他人按勾选顺序一个接一个接着检查、改进、补全。"
 };
 // 接力（以前叫“流水线”）现在是互审里的一种方式：内部模式名仍是 pipeline，旧对话和模板照样能用
-const MODE_SHORT = {direct: "直接", collab: "分工", review: "互审", debate: "辩论", pipeline: "互审·接力"};
+const MODE_SHORT = {direct: "直接", collab: "分工", review: "互审", debate: "辩论", pipeline: "互审·接力", workflow:"工作流"};
 // ---------- 角色预设（每家弹出框里选；发送时带上） ----------
 const ROLE_PRESETS = ["安全审查", "性能", "可维护性", "反方辩手", "产品 / 用户视角", "测试"];
 let roles = {};
@@ -675,6 +676,51 @@ function syncLead(){
   $("#lead").innerHTML = s.map(k => `<option value="${esc(k)}">${esc(SHORT[k] || labels[k])}</option>`).join("");
   if (s.includes(v)) $("#lead").value = v;
 }
+const meetingText = (zh, en) => window.ROUNDTABLE_LANG === "en" ? en : zh;
+function meetingOptions(){
+  const policy = ["workflow", "debate"].includes(mode);
+  const strategy = policy ? $("#strategy").value : "balanced";
+  const budget = $("#budget").valueAsNumber;
+  if (!Number.isInteger(budget) || budget < 0 || budget > 1440)
+    throw new Error(meetingText("时间预算须为 0 到 1440 的整数","Set a time budget between 0 and 1440 minutes."));
+  return {strategy, budget_minutes:budget, blind:policy && $("#blind").checked,
+          verify:mode === "workflow" || strategy === "rigorous" || $("#verify").checked,
+          approve_plan: mode === "workflow" && $("#approvePlan").checked};
+}
+function renderMeetingOptions(){
+  const policy = mode === "debate" || mode === "workflow", flow = mode === "workflow";
+  $("#strategyBox").hidden = $("#blindBox").hidden = !policy;
+  $("#approveBox").hidden = !flow;
+  const choice = policy ? $("#strategy").value : "balanced";
+  const required = flow || choice === "rigorous";
+  if (required && !$("#verify").disabled) $("#verify").dataset.previous = $("#verify").checked ? "1" : "0";
+  if (required) $("#verify").checked = true;
+  else if ($("#verify").disabled) $("#verify").checked = $("#verify").dataset.previous === "1";
+  $("#verify").disabled = required;
+  const rules = {
+    quick:meetingText("两席先评，有分歧再扩大范围。","Two seats start. More join on disagreement."),
+    balanced:meetingText("所有所选成员参加。","All selected seats participate."),
+    rigorous:meetingText("全员参与，并追加独立核验。","All seats participate with a separate verification pass.")
+  };
+  const hints = [];
+  if (policy) hints.push(rules[choice]);
+  if (flow) hints.push(meetingText("分工使用共享工作区，核验未通过时按上限返工。",
+                                   "Tasks share a workspace. Revisions stop at the selected limit."));
+  if (policy && $("#blind").checked) hints.push(meetingText("评审时隐藏署名，正文可能透露身份。",
+                                         "Attribution is hidden from voters. Authors may identify themselves in the text."));
+  if ($("#verify").checked) hints.push(meetingText("核验会额外调用模型。","Verification uses additional model calls."));
+  hints.push(meetingText("时间预算按每次运行计，0 为不限时。","Time budget applies per run. Use 0 for no limit."));
+  $("#strategyNote").textContent = hints.join(" ");
+  const active = flow || $("#verify").checked || (policy && ($("#blind").checked || choice !== "balanced")) || +$("#budget").value;
+  $("#meetingOptions").classList.toggle("active", !!active);
+}
+$("#meetingOptions").onclick = () => {
+  const panel = $("#meetingPanel");
+  panel.hidden = !panel.hidden;
+  $("#meetingOptions").setAttribute("aria-expanded", String(!panel.hidden));
+  renderMeetingOptions();
+};
+$("#meetingPanel").addEventListener("change", renderMeetingOptions);
 function setMode(m){
   mode = m;
   const btn = m === "pipeline" ? "review" : m;   // 接力在“互审”按钮下面
@@ -684,12 +730,14 @@ function setMode(m){
   $("#modeHint").textContent = HINTS[m];
   $("#leadBox").style.display = m === "direct" ? "none" : "";
   $("#leadBox").firstChild.textContent = m === "review" || m === "pipeline" ? "作者" : m === "debate" ? "主席" : "主持";
-  const usesRounds = m === "review" || m === "debate";
+  const usesRounds = m === "review" || m === "debate" || m === "workflow";
   $("#roundsBox").style.display = usesRounds ? "" : "none";
   $("#rounds").disabled = !usesRounds;
   if (typeof syncPerm === "function") syncPerm();   // 辩论锁成只读；独立 worktree 只在“分工 + 允许改文件”时出现
-  $("#roundsBox").firstChild.textContent = m === "debate" ? "反驳轮数" : "审查轮数";
+  $("#roundsBox").firstChild.textContent = m === "workflow" ? "返工上限" : m === "debate" ? "反驳轮数" : "审查轮数";
   $("#roundsBox").title = m === "debate" ? "各自独立回答后，最多反驳几轮" : "初稿完成后，最多审查几轮";
+  if (m === "workflow") $("#roundsBox").title = meetingText("首次验收后最多允许修订几次","Maximum revisions after the first audit");
+  renderMeetingOptions();
 }
 function selectedRounds(){
   const input = $("#rounds"), digits = input.value.replace(/^0+/, "");
@@ -1016,7 +1064,7 @@ $("#f").onsubmit = async e => {
     const files = owner.files.slice(), paths = owner.paths.slice();
     owner.sendingPaths = new Set(paths);
     const targets = selected(), choices = models();
-    const body = {mode, prompt: $("#prompt").value, targets, lead: $("#lead").value,
+    const body = {mode, ...meetingOptions(), prompt: $("#prompt").value, targets, lead: $("#lead").value,
                   rounds: selectedRounds(), write: mode !== "debate" && $("#write").checked,
                   models: Object.fromEntries(targets.filter(k => choices[k]).map(k => [k, choices[k]])), conv: cur,
                   roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
@@ -1080,6 +1128,7 @@ function sendBlocker(){
     return draft.files.length || draft.paths.length ? "只有附件还不够：请再写一句要怎么处理它们" : "先写下要说的内容再发送";
   const n = selected().length;
   if (!n) return "至少选一个智能体";
+  if (mode === "workflow" && n < 2) return meetingText("工作流至少需要两个成员","Select at least two seats for a workflow.");
   if (["review", "pipeline", "debate"].includes(mode) && n < 2) return "互审、接力和辩论至少要选两个智能体";
   return "";
 }
@@ -1161,6 +1210,7 @@ function feedScroller(){ return $("#feedScroll"); }
 function resetFeed(html = ""){
   $("#feed").innerHTML = html; evIndex = 0; evText.clear(); pendingNotices.clear(); scheduleToc();
   renderTieDecision({});
+  renderMeetingProgress({});
 }
 function avatar(k){ return `<span class="avatar" style="--c:${colors[k] || "var(--system)"}">${esc((SHORT[k] || labels[k] || k || "?").slice(0, 1))}</span>`; }
 function fmtSecs(s){ s = Math.max(0, Math.floor(s)); const m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
@@ -1478,7 +1528,7 @@ function renderAgentBar(job){
   const keys = (job.targets || Object.keys(states)).filter(k => states[k] && states[k].turn === job.turns);
   if (!keys.length) { bar.hidden = true; bar.innerHTML = ""; return; }
   bar.hidden = false;
-  const canRetry = job.mode === "direct" && job.state !== "running";
+  const canRetry = job.mode === "direct" && job.state !== "running" && job.continuation?.kind !== "verify";
   bar.innerHTML = keys.map(k => {
     const st = states[k];
     const state = job.state === "interrupted" && AGENT_STATES[st.state]?.[1] === "run" ? "interrupted" : st.state;
@@ -1529,6 +1579,148 @@ function openJob(id, turns = window._jobs?.[id]?.turns || 0){
   document.querySelectorAll(".job").forEach(j => j.classList.toggle("on", j.dataset.id === id));
   loadSessions(); titleBar(); closeDrawer();
 }
+function renderMeetingProgress(job){
+  const target = $("#meetingProgress"), p = job.continuation, r = job.resume_review;
+  const flow = job.flow || {}, t = meetingText, id = job.id, turn = job.turns;
+  const state = JSON.stringify([id, turn, job.state, p, r, flow, job.evidence, job.ratings]);
+  if (state === target._last) return;
+  target._last = state;
+  const scroll = feedScroller(), bottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+  target.replaceChildren();
+  const add = (parent, name, text="", cls="") => {
+    const child = document.createElement(name);
+    child.className = cls; child.textContent = text; parent.append(child);
+    return child;
+  };
+  const button = (text, key, click) => {
+    const b = add(target, "button", text, "btn");
+    b.type = "button"; b.id = key; b.onclick = click;
+    return b;
+  };
+  const label = k => labels[k] || SHORT[k] || k;
+  function selectOption(select, text, value){
+    select.add(new Option(text, value));
+  }
+  async function send(path, data, writes){
+    if (id !== cur || turn !== activeTurns || target._busy) return;
+    target._busy = true;
+    const buttons = [...target.querySelectorAll("button:not(:disabled)")];
+    buttons.forEach(b => b.disabled=true);
+    try {
+      if (writes && !await ui.confirm(t("将沿用本轮的文件写入范围，继续前请检查已完成的改动。","The original write scope will apply. Check existing changes before continuing."),
+              {title:t("继续可写任务","Resume with write access"),ok:t("继续","Continue")})) return;
+      if (id !== cur || turn !== activeTurns || target._last !== state) return;
+      await apiJson("/api/job/" + id + "/" + path, {method:"POST", body:JSON.stringify(data)});
+      if (cur === id && activeTurns === turn) openJob(id, turn);
+      loadJobs();
+    } catch (err) {
+      if (cur === id) ui.alert(err.message);
+    } finally {
+      target._busy = false; buttons.forEach(b => b.disabled=false);
+    }
+  }
+  function advance(extra={}){
+    return send("continue-step",{turn,stamp:p.stamp,...extra},p.write && p.kind !== "choose");
+  }
+  if (flow.phase) {
+    const order = ["propose","vote","plan","execute","integrate","audit","repair","done"];
+    const names = t(["提案","评选","分工","执行","整合","验收","返工","交付"],
+                    ["Propose","Vote","Assign","Work","Integrate","Check","Revise","Deliver"]);
+    const phase = flow.phase === "pending" ? "audit" : flow.phase;
+    const track = add(target, "ol", "", "phase-track");
+    order.forEach((key,i)=>{
+      const step = add(track,"li",names[i],key===phase ? "current" : "");
+      if (key===phase) step.setAttribute("aria-current","step");
+    });
+    if (flow.revision) add(target, "small", t("已返工 ","Revisions completed ") + flow.revision);
+    if (flow.chosen) {
+      const details = add(target,"details");
+      details.open = flow.gate === "approve";
+      add(details,"summary",t("已选方案与分工 ","Selected proposal and tasks ") + flow.selected);
+      add(details,"p",flow.chosen,"original");
+      for (const row of flow.plan || []) {
+        add(details,"p",label(flow.assigned?.[row.agent] || row.agent)+" · "+row.task+"  "+row.files.join(", "),"original");
+      }
+    }
+  }
+  for (const row of job.ratings || []) {
+    const box = add(target,"details");
+    add(box,"summary", t("独立评分和作者","Scores and authors") + " · " + row.round);
+    for (const [ref,author] of Object.entries(row.authors || {})) {
+      const scores = Object.entries(row.scores[ref] || {}).map(([k,n])=>label(k) + " " + n + "/10");
+      add(box,"p",ref+" · "+label(author)+"  /  "+(scores.join(" · ") || t("无有效评分","No valid scores")));
+    }
+  }
+  if (job.evidence?.length) {
+    const box = add(target,"details"), count = job.evidence.filter(e=>e.unresolved).length;
+    box.open = count>0;
+    add(box,"summary",t("证据表","Verification") + " · " + job.evidence.length + t(" 项，"," checks, ") + count + t(" 项待处理"," open"));
+    add(box,"small",t("复算仅核对等式，引文仅比对交付正文。其余为成员意见。","Checks cover arithmetic and quotes from the deliverable only. Other findings are reviewer opinions."));
+    for (const item of job.evidence) {
+      const row = add(box,"div","", "finding" + (item.unresolved ? " open" : ""));
+      const verdict = {support:t("支持","Supports"),challenge:t("质疑","Disputes"),uncertain:t("待核实","Uncertain")};
+      add(row,"strong", item.claim,"claim");
+      add(row,"small",label(item.seat)+" · "+verdict[item.verdict]);
+      add(row,"div", item.basis,"original");
+      if (item.quote) add(row,"p",(item.excerpt==="found" ? t("已定位引文","Quote found") : t("未找到引文","Quote not found"))+" · "+item.quote);
+      if (item.equation) {
+        const status={match:t("复算相符","Calculation matches"),mismatch:t("复算不符","Calculation mismatch"),
+                      unsupported:t("无法复算","Not recalculated")};
+        add(row,"p",status[item.math]+" · "+item.equation);
+      }
+    }
+  }
+  if (r) {
+    add(target,"p",t("审查已齐，可直接交给原作者修订。","All reviews are in. Resume with the original author."));
+    button(t("继续修订","Resume revision"),"resumeAuthor",()=>
+      send("resume-review",{turn:r.turn,round:r.round,draft_event:r.draft_event},r.write));
+  }
+  if (p) {
+    if (p.kind==="choose") {
+      for (const [ref, proposal] of Object.entries(flow.candidates || {})) {
+        add(target,"p",proposal,"original");
+        button(t("选择 ","Choose ")+ref,"proposal-"+ref,()=>advance({proposal:ref}));
+      }
+    } else if (p.kind==="choices") {
+      add(target,"strong",t("冻结稿 ","Frozen draft ")+p.ref);
+      const fields = [];
+      for (const [ref,item] of Object.entries(p.options)) {
+        if (item.selected) {
+          add(target,"p",ref+" · "+item.question+" — "+item.selected,"original");
+        } else if (!p.missing.length) {
+          const field = add(target,"label",ref+" · "+item.question,"decision-field");
+          const select = add(field,"select"); select.dataset.question=ref;
+          selectOption(select,t("请选择","Choose"),"");
+          item.options.forEach((value,i)=>selectOption(select,value,ref+"/"+(i+1)));
+          fields.push(select);
+        }
+      }
+      if (fields.length) {
+        const b = button(t("采纳我的选择","Apply my choices"),"chooseOptions",()=>
+          advance({selections:Object.fromEntries(fields.map(f=>[f.dataset.question,f.value]))}));
+        b.disabled=true;
+        fields.forEach(f=>f.onchange=()=>b.disabled=fields.some(x=>!x.value));
+      }
+      const more = p.number > p.limit;
+      button(more ? t("追加一轮核对","Add one verification round") : t("续议未决项","Resume open items"),
+             "resumeChoices",()=>advance()).classList.add("ghost");
+    } else {
+      const title = {approve:t("确认分工并执行","Approve and run"), recheck:t("复审最后一稿","Review the last revision"),
+                     verify:t("补齐核验","Retry missing checks"),
+                     workflow:t("只补未完成的步骤","Resume unfinished steps")};
+      button(title[p.kind] || t("从中断处继续","Resume where stopped"), "resumeStep",()=>advance());
+      if (p.kind==="workflow" && flow.missing?.length===1) {
+        const owner = flow.missing[0], select=add(target,"select");
+        select.setAttribute("aria-label",t("改派成员","Reassign to"));
+        for (const k of job.targets.filter(k=>k!==(flow.assigned?.[owner] || owner))) selectOption(select,label(k),k);
+        button(t("改派缺失任务","Reassign missing task"),"reassignStep",()=>advance({substitute:select.value})).classList.add("ghost");
+      }
+    }
+  }
+  target.querySelectorAll(".original,.claim").forEach(el=>el.setAttribute("data-no-i18n",""));
+  target.hidden = !target.childElementCount;
+  if (bottom && !target.hidden) scroll.scrollTop = scroll.scrollHeight;
+}
 let pollingVersion = null;
 async function poll(){
   const id = cur, version = pollVersion;
@@ -1545,6 +1737,7 @@ async function poll(){
     $("#pollStatus").textContent = "";
     r.events.forEach(addEvent); since += r.events.length;
     renderReviewRetries(r.job);
+    renderMeetingProgress(r.job);
     renderAgentBar(r.job); renderBoard(r.job); renderTieDecision(r.job);
     const running = r.job.state === "running";
     $("#stop").disabled = !running;
@@ -2011,7 +2204,7 @@ let templates = [];
 async function loadTemplates(){ try { templates = (await apiJson("/api/templates")).templates || []; } catch(e){ templates = []; } }
 function currentTemplate(name){
   const targets = selected(), ch = models();
-  return {name, mode, targets, lead: $("#lead").value, rounds: selectedRounds(), write: mode !== "debate" && $("#write").checked,
+  return {name, mode, ...meetingOptions(), targets, lead: $("#lead").value, rounds: selectedRounds(), write: mode !== "debate" && $("#write").checked,
           roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
           models: Object.fromEntries(targets.filter(k => ch[k]).map(k => [k, ch[k]]))};
 }
@@ -2032,6 +2225,12 @@ $("#tplBtn").addEventListener("click", async e => {
   await loadTemplates(); renderTplMenu(); m.hidden = false;
 });
 function applyWorkflowSettings(t){
+  $("#strategy").value = t.strategy || "balanced";
+  $("#blind").checked = !!t.blind;
+  $("#verify").disabled = false;
+  $("#verify").checked = !!t.verify;
+  $("#approvePlan").checked = t.approve_plan !== false;
+  $("#budget").value = t.budget_minutes || 0;
   setMode(t.mode || "direct");
   if (t.rounds) $("#rounds").value = t.rounds;
   if (typeof t.write === "boolean") {

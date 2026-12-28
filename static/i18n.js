@@ -12,6 +12,12 @@
 
   // 中文片段 -> 英文。按“最长优先”整段替换；短片段只在前后都不是汉字时才换，避免把别的词拆开。
   const D = {
+    "自动工作流": "Automated workflow", "工作流": "Workflow", "返工上限": "Revisions",
+    "协作选项": "Options", "匿名评审": "Blind review", "证据核验": "Verify evidence",
+    "派发前确认": "Confirm assignments", "策略": "Strategy", "时间预算（分钟）": "Time budget (min)",
+    "快速": "Quick", "均衡": "Balanced", "严谨": "Rigorous",
+    "提案、评选、分工、整合、核验与返工": "Propose, select, assign, integrate, verify and revise",
+    "独立提案、评选、分工、整合、核验，按返工上限修订。": "Propose, select, assign, integrate, verify and revise up to the limit.",
     "平票待选": "Choose between tied drafts",
     "已暂缓选稿": "Draft selection paused",
     "已选定执行稿": "Execution draft selected",
