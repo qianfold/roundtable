@@ -914,7 +914,11 @@ class Agent:
                 "running": d["running"], "running_note": d["running_note"],
                 "models": self.models(), "default_model": self.default_model(),
                 "auth": d["auth"], "cancel": self.CANCEL, "plugin": self.PLUGIN,
+                "connection": self.connection_kind(), "backend": getattr(self, "backend", ""),
                 "project_name": self.project_name() if self.PROJECT_NAME and not self.PLUGIN else None}
+
+    def connection_kind(self):
+        return ""
 
     # ---------- 登录状态 ----------
     def check_login(self, timeout=30):
@@ -1143,7 +1147,7 @@ class Agent:
         if write and scoped_files and not getattr(self, "SCOPED_FILE_WRITES", False):
             raise AgentError(f"{self.label} 没有可核验的单文件写入边界。可上传副本到工作区，或换一个支持限定写入目录的席位。")
         model = model or self.default_model()
-        if getattr(self, "TEXT_ONLY", False):
+        if getattr(self, "TEXT_ONLY", False) is True:
             if model != self.default_model():
                 raise AgentError("API 模型已更改，请重新选择模型。")
         else:
@@ -1263,6 +1267,9 @@ class ClaudeAgent(Agent):
         return super().session_name(model.split("@")[0])
 
     def running(self, procs):
+        backend = self.app_config.get("claude_backend", "auto")
+        if backend == "local" or (backend == "auto" and self.connection_kind() == "api_key"):
+            return True, ""
         # Claude 桌面版（Claude.exe）；排除我们自己调用的 ~/.local/bin/claude.exe
         ok = any(p.endswith("\\claude.exe") and "\\.local\\bin\\" not in p for p in procs)
         return ok, "" if ok else "Claude 桌面版没有在后台打开，打开后几秒内自动恢复"
@@ -1458,8 +1465,15 @@ class ClaudeAgent(Agent):
                 "resets": w.get("resetsAt")} for k, w in wins.items()]
         return {"ok": True, "windows": out, "at": u["at"], "status": info.get("status")}
 
+    def connection_kind(self):
+        return "api_key" if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                             or getattr(self, "_cli_key", False)) else "account"
+
     def check_login(self, timeout=30):
-        """claude auth status 输出 JSON：loggedIn 为 true / false。"""
+        """Keep only the login type from the CLI status, never profile or token details."""
+        self._cli_key = False
+        if self.connection_kind() == "api_key":
+            return True
         exe = self.find()
         if not exe:
             return None
@@ -1467,16 +1481,18 @@ class ClaudeAgent(Agent):
             r = subprocess.run([exe, "auth", "status"], capture_output=True, timeout=timeout,
                                creationflags=CREATE_NO_WINDOW, cwd=tempfile.gettempdir())
             data = json.loads(r.stdout.decode("utf-8", "replace").strip() or "{}")
+            self._cli_key = bool(data.get("loggedIn") and
+                                 str(data.get("authMethod", "")).lower() in ("api_key", "apikey", "api-key"))
             return bool(data["loggedIn"]) if "loggedIn" in data else None
         except Exception:
             return None
 
     def login_command(self):
         exe = self.find()
-        return [exe, "auth", "login"] if exe else None   # 弹出浏览器登录 Anthropic 账号
+        return [exe, "auth", "login"] if exe and self.connection_kind() != "api_key" else None   # 弹出浏览器登录 Anthropic 账号
 
     def logout_command(self):
-        return [self.find(), "auth", "logout"]
+        return None if self.connection_kind() == "api_key" else [self.find(), "auth", "logout"]
 
     def probe_usage(self, timeout=120):
         """用户点“查询”时：用最小的 Haiku 调用拿一次额度（不保存会话）。"""
@@ -3311,7 +3327,7 @@ class DeepSeekAgent(Agent):
         """查一次余额。有 DEEPSEEK_API_KEY 用开放平台的 /user/balance；同意沿用桌面登录时，
         让 DeepSeek Harness 自己的账号插件去查（tools/dsh_balance.mjs，登录凭据不出它的进程）。
         都没有返回 None。"""
-        key = os.environ.get("DEEPSEEK_API_KEY")
+        key = None if self.uses_desktop_account() else os.environ.get("DEEPSEEK_API_KEY")
         if key:
             import urllib.request
             req = urllib.request.Request("https://api.deepseek.com/user/balance",
@@ -3324,7 +3340,7 @@ class DeepSeekAgent(Agent):
             return {"wallets": [{"currency": b.get("currency"), "total": b.get("total_balance"),
                                  "topped_up": b.get("topped_up_balance"), "granted": b.get("granted_balance")}
                                 for b in data.get("balance_infos") or []]}
-        if not self.cfg.get("use_desktop_login"):
+        if not self.uses_desktop_account():
             return None
         electron, cli = self._paths()
         if not self.find() or not os.path.exists(self.BALANCE_PLUGIN):
@@ -3388,8 +3404,22 @@ class DeepSeekAgent(Agent):
         order = sorted(wallets.values(), key=lambda w: (w["currency"] != "CNY", w["currency"] or ""))
         return {"wallets": order, "top_up": ((ev.get("links") or {}).get("topUpUrl"))}
 
+    def uses_desktop_account(self):
+        mode = self.app_config.get("deepseek_backend", "auto")
+        return mode == "desktop" or (mode == "auto" and bool(self.cfg.get("use_desktop_login")))
+
+    def connection_kind(self):
+        if self.uses_desktop_account():
+            return "desktop_account"
+        return "api_key" if os.environ.get("DEEPSEEK_API_KEY") else "unknown"
+
+    def logout_kind(self):
+        return None if self.connection_kind() == "api_key" else super().logout_kind()
+
     def running(self, procs, windows=None):
         """DeepSeek 桌面版（官方版或 DSH NEXT，哪个都行）开着没有（圆桌自己起的命令行进程没有窗口，不算）。"""
+        if self.connection_kind() == "api_key" or self.app_config.get("deepseek_backend") == "local":
+            return True, ""
         eds = self.editions()
         exes = [os.path.normcase(e[2]).lower() for e in eds] or [os.path.normcase(self._paths()[0]).lower()]
         name = " / ".join(e[1] for e in eds) or "DeepSeek Harness"
@@ -3402,7 +3432,7 @@ class DeepSeekAgent(Agent):
 
     def check_login(self, timeout=30):
         """没有 API Key、也没同意沿用桌面登录：肯定用不了（不实际调用、不读任何凭据）。其他情况查不了，返回 None。"""
-        if os.environ.get("DEEPSEEK_API_KEY") or self.cfg.get("use_desktop_login"):
+        if os.environ.get("DEEPSEEK_API_KEY") or self.uses_desktop_account():
             return None
         return False
 
@@ -3420,11 +3450,11 @@ class DeepSeekAgent(Agent):
     def _patch_file(self, model, effort=None, *, answer_timeout=None, readonly_roots=None):
         """生成本次启动的模型、登录及工具权限补丁。调用方在进程退出后删除。"""
         # 沿用桌面版登录时走账号通道（deepseek-account，和桌面版一样按账号余额计费）；否则走 API Key 通道
-        provider = self.cfg.get("provider") or ("deepseek-account" if self.cfg.get("use_desktop_login") else "deepseek-official")
+        provider = self.cfg.get("provider") or ("deepseek-account" if self.uses_desktop_account() else "deepseek-official")
         lines = ["- id: agent-default-model", "  config:", f"    provider: {provider}", f"    model: {model}"]
         if effort:
             lines.append(f"    reasoningEffort: {effort}")
-        if self.cfg.get("use_desktop_login"):
+        if self.uses_desktop_account():
             for pid in ("authorization", "deepseek-account", "credentials"):
                 lines += [f"- id: {pid}", "  disabled: false"]
         if getattr(_LOCAL, "deepseek_debate_opening", False):
@@ -3880,10 +3910,20 @@ class GeminiCliAgent(Agent):
     def running(self, procs):
         return True, ""          # 命令行工具，不需要开着什么桌面应用
 
+    def connection_kind(self):
+        if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            return "api_key"
+        if any(os.environ.get(k, "").lower() in ("1", "true", "yes")
+               for k in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA")):
+            return "provider"
+        return "account"
+
     @staticmethod
     def logged_in():
         """只看有没有登录凭据（文件在不在 / 环境变量有没有），不读内容。"""
-        if any(os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA")):
+        if (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+                or any(os.environ.get(k, "").lower() in ("1", "true", "yes")
+                       for k in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA"))):
             return True
         return os.path.exists(os.path.join(os.path.expanduser("~"), ".gemini", "oauth_creds.json"))
 
@@ -3896,13 +3936,13 @@ class GeminiCliAgent(Agent):
 
     def logout_kind(self):
         # Gemini CLI 没有退出登录的命令：用户同意后，退出 = 删掉它的 Google 登录文件（只删，不读内容）
-        return "cli" if self.find() and os.path.exists(self.creds_file()) else None
+        return "cli" if self.connection_kind() == "account" and self.find() and os.path.exists(self.creds_file()) else None
 
     def logout(self):
+        if self.connection_kind() != "account":
+            raise AgentError("当前使用环境变量登录，不会移除 Google 账号。")
         f = self.creds_file()
         if not os.path.exists(f):
-            if any(os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY")):
-                raise AgentError("Gemini 用的是环境变量里的 API Key，请自己在系统环境变量里删掉它")
             raise AgentError("Gemini CLI 现在没有登录")
         old = Agent._login_procs.pop(self.key, None)
         if old is not None and old.poll() is None:
@@ -3923,6 +3963,8 @@ class GeminiCliAgent(Agent):
     def login_command(self):
         exe = self.find()
         if not exe:
+            return None
+        if self.connection_kind() != "account":
             return None
         # 让 CLI 在后台走一遍 Google 登录（浏览器里完成），登录好后它顺手回答一句就退出
         return [*_gemini_entry(exe), "-p", "只回复 OK", "-o", "json", "--approval-mode", "plan", "--skip-trust"]
@@ -4307,33 +4349,34 @@ def load_plugins(folder=None):
 def gemini_backend(cfg: dict) -> str:
     """没写的是更新前的老配置：当时只有 Antigravity，照旧。新装的配置里写的是 "cli"。"""
     b = cfg.get("gemini_backend")
-    return b if b in ("cli", "antigravity") else "antigravity"
+    return b if b in ("cli", "antigravity", "direct") else "antigravity"
 
 
-class CodexApiAgent(Agent):
-    """The Codex seat using a text API directly, without the local Codex runtime."""
-    key, label, short, color = "codex", "Codex · API", "Codex API", "#10a37f"
+class DirectApiAgent(Agent):
+    """A built-in seat using its text API without a local agent runtime."""
     INSTALLABLE = False
     TEXT_ONLY = True
     backend = "direct"
     MODEL_FIELD = "api_model"
 
-    def __init__(self, cfg, options):
+    def __init__(self, adapter, cfg, options):
         super().__init__(cfg)
-        import codex_api
+        import provider_api
+        self.key, self.color = adapter.key, adapter.color
+        self.label = self.short = provider_api.PROVIDERS[self.key][0] + " API"
         self.connection_id = uuid.uuid4().hex
         self.options = dict(options) if isinstance(options, dict) else {}
         self.error = ""
         try:
-            self.options = codex_api.validate_settings(self.options)
+            self.options = provider_api.validate_settings(self.options, self.key)
         except ValueError as e:
             self.error = str(e)
 
     def connection_kind(self):
-        return "direct"
+        return "keyless" if self.options.get("keyless") else "direct"
 
     def session_key(self, model):
-        return "codex|direct|" + model
+        return self.key + "|direct|" + model
 
     def find(self):
         return "API"
@@ -4345,52 +4388,61 @@ class CodexApiAgent(Agent):
         return self.options.get("model", "") if not self.error else ""
 
     def _key(self):
-        import codex_api
+        import provider_api
         if self.error:
             return ""
         try:
-            return codex_api.get_key(ROOT, self.options["base_url"])
+            return provider_api.get_key(ROOT, self.options["base_url"], self.key)
         except (ValueError, ImportError):
             return ""
 
     def check_login(self, timeout=30):
-        return bool(self._key())
+        return not self.error and (self.options.get("keyless") is True or bool(self._key()))
 
     def refresh_login(self, timeout=30):
         AUTH.clear(self.key)
         return self.check_login()
 
     def running(self, procs):
-        import codex_api
-        return (True, "") if self.check_login() else (False, self.error or codex_api.KEY_REQUIRED)
+        import provider_api
+        return (True, "") if self.check_login() else (False, self.error or provider_api.KEY_REQUIRED)
 
     def status(self, procs=None):
         info = super().status(procs)
-        info.update(connection="direct", backend="direct", text_only=True, connection_id=self.connection_id)
+        info.update(text_only=True, connection_id=self.connection_id)
         return info
 
     def usage(self):
         return {"ok":False,"note":"API 用量和费用请在服务商后台查看。"}
 
     def _ask(self, prompt, workspace, write, timeout, handle, model, key):
-        import codex_api
+        import provider_api
         if write or _extra_dirs() or _worktree() or getattr(_LOCAL, "read_paths", None):
-            raise AgentError(codex_api.TEXT_ONLY)
-        secret = self._key()
-        if not secret:
-            raise AgentError(self.error or codex_api.KEY_REQUIRED)
-        request = dict(key=secret, options=self.options, prompt=prompt, timeout=timeout)
+            raise AgentError(provider_api.TEXT_ONLY)
+        secret = "" if self.options.get("keyless") else self._key()
+        return self.request(prompt, secret, timeout, handle)
+
+    def request(self, prompt, secret, timeout, handle):
+        import provider_api
+        if self.error or (not self.options.get("keyless") and not secret):
+            raise AgentError(self.error or provider_api.KEY_REQUIRED)
+        request = dict(key=secret, provider=self.key, options=self.options, prompt=prompt, timeout=timeout)
         # Use the existing process handle for timeouts and cancellation. No secrets on the command line.
-        cmd = [sys.executable, "-I", "-B", os.path.join(ROOT, "codex_api.py")]
+        cmd = [sys.executable, "-I", "-B", os.path.join(ROOT, "provider_api.py")]
         try:
-            out, _ = _run(cmd, json.dumps(request), ROOT, timeout, handle)
+            # Only pass runtime paths. Do not inherit provider keys, auth tokens or proxy settings.
+            allowed = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+                       "PROGRAMDATA", "TEMP", "TMP", "PATH", "PYTHONUSERBASE"}
+            env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+            out, _ = _run(cmd, json.dumps(request), ROOT, timeout, handle, env=env)
             result = json.loads(out)
         except (AgentTimeout, AgentCancelled):
             raise
         except (AgentError, ValueError):
             raise AgentError("API 请求未完成，请检查连接和配置。") from None
         if result.get("text"):
-            _stats().update(result.get("usage", {}))
+            if getattr(_LOCAL, "stats", None) is not None:
+                _stats().update(result.get("usage", {}))
             return result["text"]
         if result.get("error") == "timeout":
             raise AgentTimeout("API 请求超时")
@@ -4399,18 +4451,23 @@ class CodexApiAgent(Agent):
             raise AgentError(f"API 身份验证失败（HTTP {code}），请核对地址、密钥和模型权限。")
         if code:
             raise AgentError(f"API 请求失败（HTTP {code}），请检查协议、模型 ID 和服务商额度。")
+        if result.get("error") == "sdk":
+            raise AgentError("未安装 Claude API 组件，请运行安装目录中的 install.ps1 补齐依赖。")
         if result.get("error") == "incomplete":
             raise AgentError("API 未返回完整的文本答复，本次未交稿。")
         raise AgentError("API 请求未完成，请检查连接和配置。")
 
 
-def make_codex(cfg):
-    options = cfg.setdefault("agents", {}).setdefault("codex", {})
-    backend = cfg.get("codex_backend", "auto")
-    if backend == "direct":
-        seat = CodexApiAgent(options, cfg.get("codex_api"))
+def make_seat(cfg, key):
+    adapter = next(cls for cls in ADAPTERS if cls.key == key)
+    options = cfg.setdefault("agents", {}).setdefault(key, {})
+    backend = cfg.get(key + "_backend", "auto")
+    if backend == "direct" and not adapter.PLUGIN and key in ("claude", "codex", "gemini", "deepseek"):
+        seat = DirectApiAgent(adapter, options, cfg.get(key + "_api"))
+    elif adapter is CodexAgent:
+        seat = adapter(options, backend)
     else:
-        seat = CodexAgent(options, backend)
+        seat = adapter(options)
     seat.app_config = cfg
     return seat
 
@@ -4419,10 +4476,5 @@ def build_agents(cfg: dict) -> dict[str, Agent]:
     """按登记的适配器建出各家。cfg["agents"][key] 的 dict 直接交给适配器引用（设置页改了马上生效）。"""
     if not PLUGIN_REPORT.get("_done"):
         load_plugins()           # 第一次建时顺便加载 plugins 文件夹里的插件
-    a = cfg.setdefault("agents", {})
-    skip = "antigravity" if gemini_backend(cfg) == "cli" else "gemini"
-    members = {cls.key: (make_codex(cfg) if cls is CodexAgent else cls(a.setdefault(cls.key, {})))
-               for cls in ADAPTERS if cls.key != skip}
-    for member in members.values():
-        member.app_config = cfg
-    return members
+    skip = "gemini" if gemini_backend(cfg) == "antigravity" else "antigravity"
+    return {cls.key: make_seat(cfg, cls.key) for cls in ADAPTERS if cls.key != skip}

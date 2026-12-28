@@ -50,7 +50,8 @@ class ServerTests(unittest.TestCase):
         if body is not None:
             h["Content-Type"] = "application/json"
         h.update(headers or {})
-        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=5)
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port,
+                                          timeout=40 if path=="/api/connection/check" else 5)
         try:
             conn.request("GET" if body is None else "POST", path,
                          None if body is None else json.dumps(body).encode(), h)
@@ -113,20 +114,20 @@ class ServerTests(unittest.TestCase):
                 app.apply_settings({"language": previous})
 
     def test_codex_settings_are_local_and_switch_without_leaking_keys(self):
-        import codex_api
+        import provider_api
         app=self.app
         before=Path(app.CFG_PATH).read_bytes()
         old=app.AGENTS["codex"]
         self.addCleanup(Path(app.CFG_PATH).write_bytes,before)
         saved={}
-        def put(root,url,key):
+        def put(root,url,key,provider):
             saved[url]=key
         options={"base_url":"https://gateway.invalid/v1","protocol":"chat","model":"custom/name"}
         key="fixture-secret-789"
         body=dict(codex_backend="direct",codex_api=options,codex_key=key)
         with patch.dict(app.CFG,app.CFG), patch.dict(app.AGENTS,app.AGENTS), patch.dict(app.MODEL_FIELD,app.MODEL_FIELD), \
-                patch.object(codex_api,"get_key",side_effect=lambda root,url:saved.get(url,"")), \
-                patch.object(codex_api,"set_key",side_effect=put):
+                patch.object(provider_api,"get_key",side_effect=lambda root,url,provider:saved.get(url,"")), \
+                patch.object(provider_api,"set_key",side_effect=put):
             for bad in [dict(codex_backend="bad"),dict(body,codex_api=dict(options,base_url="http://example.com/v1")),
                         dict(body,codex_api=dict(options,api_key=key)),dict(body,codex_key="key\nbad")]:
                 code,response=self.request("/api/settings",bad)
@@ -156,6 +157,121 @@ class ServerTests(unittest.TestCase):
             self.assertFalse(saved[options["base_url"]])
             self.assertEqual(self.request("/api/settings",{"codex_backend":"local"})[0],200)
             self.assertEqual(app.ORCH.agents["codex"].backend,"local")
+
+    def test_four_providers_probe_join_meeting_and_restore_native_tools(self):
+        import provider_api
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        app=self.app
+        path=Path(app.CFG_PATH)
+        original=path.read_bytes()
+        self.addCleanup(path.write_bytes,original)
+        saved={}
+        calls=[]
+        keys={key:"fixture-secret-"+key for key in provider_api.PROVIDERS}
+        class Backend(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                raw=self.rfile.read(int(self.headers["Content-Length"]))
+                body=json.loads(raw)
+                if self.path=="/v1/messages":
+                    provider="claude"
+                    response=dict(id="msg_test",type="message",role="assistant",model="test-id",stop_reason="end_turn",
+                                  content=[dict(type="text",text="claude OK")],usage={"input_tokens":2,"output_tokens":1})
+                elif self.path=="/responses":
+                    provider="codex"
+                    response=dict(status="completed",output=[dict(type="message",role="assistant",
+                                  content=[dict(type="output_text",text="codex OK")])])
+                elif self.path=="/models/test-id:generateContent":
+                    provider="gemini"
+                    response=dict(candidates=[dict(finishReason="STOP",content={"role":"model","parts":[{"text":"gemini OK"}]})])
+                elif self.path=="/chat/completions":
+                    provider="deepseek"
+                    response=dict(choices=[dict(finish_reason="stop",message={"role":"assistant","content":"deepseek OK"})])
+                else:
+                    self.send_error(404)
+                    return
+                valid=(self.headers.get("x-goog-api-key")==keys[provider] if provider=="gemini" else
+                       self.headers.get("Authorization")=="Bearer "+keys[provider])
+                calls.append((provider,valid,body))
+                out=json.dumps(response).encode()
+                self.send_response(200 if valid else 401)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+        api=ThreadingHTTPServer(("127.0.0.1",0),Backend)
+        self.addCleanup(api.server_close)
+        thread=threading.Thread(target=api.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(api.shutdown)
+        base=f"http://127.0.0.1:{api.server_port}"
+        def put(root,url,secret,key):
+            saved[key,url]=secret
+        with patch.dict(app.CFG,app.CFG),patch.dict(app.AGENTS,app.AGENTS),patch.dict(app.MODEL_FIELD,app.MODEL_FIELD), \
+                patch.object(provider_api,"get_key",side_effect=lambda root,url,key:saved.get((key,url),"")), \
+                patch.object(provider_api,"set_key",side_effect=put):
+            change={}
+            for key in keys:
+                options=dict(provider_api.defaults(key),base_url=base,model="test-id")
+                change[key+"_backend"]="direct"
+                change[key+"_api"]=options
+                change[key+"_key"]=keys[key]
+                probe=dict(provider=key,options=options,secret=keys[key])
+                self.assertEqual(self.request("/api/connection/check",probe), (200,{"ok":True}))
+                self.assertIn("Reply with exactly OK.",json.dumps(calls[-1][2]))
+            self.assertFalse(saved)
+            self.assertEqual(original,path.read_bytes())
+            code,response=self.request("/api/settings",change)
+            self.assertEqual(code,200,response)
+            self.assertEqual(len(saved),4)
+            revisions={k:response["settings"][k+"_revision"] for k in keys}
+            self.assertEqual(len(set(revisions.values())),4)
+            self.assertTrue(all(app.AGENTS[k].TEXT_ONLY for k in keys))
+            payload=dict(mode="direct",targets=list(keys),prompt="hello four",models={k:"test-id" for k in keys})
+            self.assertEqual(self.request("/api/run",payload)[0],409)
+            self.assertEqual(len(calls),4)
+            code,result=self.request("/api/run",dict(payload,api_revisions=revisions))
+            self.assertEqual(code,200,result)
+            job=app.ORCH.jobs[result["id"]]
+            job._thread.join(45)
+            self.assertEqual(job.state,"done",job.events[-1])
+            answers={e["agent"]:e["text"] for e in job.events if e["kind"]=="output"}
+            self.assertEqual(answers,{k:k+" OK" for k in keys})
+            self.assertEqual(len(calls),8)
+            self.assertTrue(all(valid for _,valid,_ in calls))
+            public=json.dumps([response,self.request("/api/settings")[1],job.events,job.opts])+path.read_text("utf-8-sig")
+            for key in keys:
+                self.assertNotIn(keys[key],public)
+                self.assertEqual(self.request("/api/logout",{"agent":key})[0],400)
+            self.assertEqual(self.request("/api/settings",dict(gemini_backend="antigravity"))[0],200)
+            self.assertIn("antigravity",app.ORCH.agents)
+            self.assertNotIn("gemini",app.ORCH.agents)
+            native=dict(claude_backend="auto",codex_backend="local",gemini_backend="cli",deepseek_backend="desktop")
+            self.assertEqual(self.request("/api/settings",native)[0],200)
+            self.assertNotIn("antigravity",app.ORCH.agents)
+            self.assertTrue(all(not getattr(app.AGENTS[k],"TEXT_ONLY",False) for k in keys))
+            self.assertEqual(len(saved),4)
+
+    def test_multi_seat_credential_failure_is_atomic(self):
+        import provider_api
+        app=self.app
+        before=Path(app.CFG_PATH).read_bytes()
+        saved={"claude":"previous"}
+        def fail(root,url,secret,key):
+            if key=="codex":
+                raise ValueError("fixture-private-error")
+            saved[key]=secret
+        body={}
+        for k in ["claude","codex"]:
+            body.update({k+"_backend":"direct",k+"_api":dict(provider_api.defaults(k),model="test"),
+                         k+"_key":"replace-secret"})
+        with patch.object(provider_api,"get_key",side_effect=lambda root,url,key:saved.get(key,"")), \
+                patch.object(provider_api,"set_key",side_effect=fail):
+            code,res=self.request("/api/settings",body)
+            self.assertEqual(code,400)
+            self.assertNotIn("fixture-private",json.dumps(res))
+            self.assertEqual(saved,{"claude":"previous"})
+            self.assertEqual(before,Path(app.CFG_PATH).read_bytes())
 
     def test_english_add_ai_guide(self):
         app=self.app

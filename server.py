@@ -24,9 +24,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-from agents import AUTH, PLUGIN_REPORT, SESSIONS, Agent, build_agents, make_codex, running_processes, gemini_backend
+from agents import AUTH, PLUGIN_REPORT, SESSIONS, Agent, build_agents, make_seat, AgentError, RunHandle, running_processes, gemini_backend
 from contextlib import nullcontext
-import codex_api
+import provider_api
 from orchestrator import DeleteFailed, IsolationBaselineRequired, Orchestrator, browser_rounds, configured_rounds
 import desktop
 
@@ -48,6 +48,8 @@ DEFAULT_CFG = {
     # Gemini 走哪条路：cli = 官方 Gemini CLI（新装默认）；antigravity = Antigravity 本地进程（要开着 Antigravity）
     "gemini_backend": "cli",
     "codex_backend": "auto",
+    "claude_backend": "auto",
+    "deepseek_backend": "auto",
     "language": "zh",          # 界面语言：zh 中文 / en English（安装时选，设置里能改）
     "agents": {
         "claude": {"path": "", "allow_bash": False, "allow_mcp": [], "model": ""},
@@ -91,7 +93,7 @@ WORKSPACE = os.path.abspath(os.path.join(ROOT, CFG.get("workspace", "workspace")
 UPLOADS = os.path.join(WORKSPACE, "uploads")
 os.makedirs(UPLOADS, exist_ok=True)
 AGENTS = build_agents(CFG)
-STARTED_GEMINI_BACKEND = gemini_backend(CFG)   # 换 Gemini 接法要重开圆桌才生效  # 按登记的适配器建；各家直接引用 CFG["agents"][key]：设置页改了马上生效
+
 ORCH: Orchestrator
 MODES = ("direct", "collab", "review", "debate", "pipeline", "workflow")
 
@@ -125,7 +127,7 @@ try:
 except OSError:
     ICON_B64 = b""
 # 每家默认模型存在哪个字段（由适配器声明；Antigravity 历史上用 agentapi_model）
-MODEL_FIELD = {k: a.MODEL_FIELD for k, a in AGENTS.items()}
+MODEL_FIELD = {k: a.MODEL_FIELD for k, a in list(AGENTS.items())}
 
 
 def current_settings():
@@ -133,11 +135,7 @@ def current_settings():
     a = CFG.get("agents", {})
     return {
         "default_mode": CFG.get("default_mode") if CFG.get("default_mode") in MODES else "direct",
-        "gemini_backend": gemini_backend(CFG),
-        "codex_backend": CFG.get("codex_backend", "auto"),
-        "codex_revision": getattr(AGENTS.get("codex"), "connection_id", ""),
-        "codex_api": {k: (CFG.get("codex_api") or {}).get(k, v) for k,v in codex_api.DEFAULTS.items()},
-        "codex_has_key": bool(getattr(AGENTS.get("codex"), "TEXT_ONLY", False) and AGENTS["codex"].check_login()),
+        **_connections(),
         "timeout": int(CFG.get("timeout", DEFAULT_CFG["timeout"])),
         "port": int(CFG.get("port", 8765)),
         "browser": CFG.get("browser") if CFG.get("browser") in BROWSERS else "window",
@@ -147,40 +145,112 @@ def current_settings():
         # 每家：默认模型 + 适配器声明的开关（SETTINGS）
         "agents": {k: dict({"model": a.get(k, {}).get(ag.MODEL_FIELD, "")},
                            **{f: bool(a.get(k, {}).get(f)) for f in ag.SETTINGS})
-                   for k, ag in AGENTS.items()},
+                   for k, ag in list(AGENTS.items())},
     }
 
 
-def _codex_update(body, new):
-    backend = body.get("codex_backend", CFG.get("codex_backend","auto"))
-    if backend not in codex_api.MODES:
-        raise RequestError("Codex 接法无效")
-    new["codex_backend"] = backend
-    key = body.get("codex_key", "")
-    forget = body.get("forget_codex_key", False)
-    revision = getattr(AGENTS.get("codex"), "connection_id", "")
-    if "codex_revision" in body and body["codex_revision"] != revision:
-        raise RequestError(codex_api.CHANGED)
-    if (not isinstance(key,str) or type(forget) is not bool or
-            (key and (forget or not re.fullmatch(r"[!-~]{1,2048}",key)))):
+def _connections():
+    values = {}
+    for key in provider_api.PROVIDERS:
+        backend = gemini_backend(CFG) if key == "gemini" else CFG.get(key + "_backend", "auto")
+        values[key + "_backend"] = backend
+        raw = CFG.get(key + "_api")
+        options = provider_api.defaults(key)
+        if isinstance(raw, dict):
+            options.update({k: raw[k] for k in options if isinstance(raw.get(k), str)})
+            if raw.get("keyless") is True:
+                options["keyless"] = True
+        values[key + "_api"] = options
+        seat = AGENTS.get(key)
+        direct = getattr(seat, "TEXT_ONLY", False) is True
+        values[key + "_revision"] = seat.connection_id if direct else ""
+        values[key + "_has_key"] = bool(direct and not options.get("keyless") and seat.check_login())
+    return values
+
+
+def _connection_update(key, body, new):
+    backend_field = key + "_backend"
+    api_field = key + "_api"
+    revision_field = key + "_revision"
+    backend = body.get(backend_field, CFG.get(backend_field, "auto"))
+    modes = ("cli", "antigravity", "direct") if key == "gemini" else provider_api.MODES
+    if backend not in modes:
+        raise RequestError("接入方式无效")
+    new[backend_field] = backend
+    secret = body.get(key + "_key", "")
+    forget = body.get("forget_" + key + "_key", False)
+    revision = getattr(AGENTS.get(key), "connection_id", "")
+    if revision_field in body and body[revision_field] != revision:
+        raise RequestError(provider_api.CHANGED)
+    if (not isinstance(secret, str) or type(forget) is not bool or
+            (secret and (forget or not re.fullmatch(r"[!-~]{1,1280}", secret)))):
         raise RequestError("API 密钥格式无效")
     if backend != "direct":
-        if key or forget or "codex_api" in body:
+        if secret or forget or api_field in body:
             raise RequestError("请先选择 API 直连")
         return None
     try:
-        options = codex_api.validate_settings(body.get("codex_api",CFG.get("codex_api")))
-        new["codex_api"] = options
-        if forget and (not revision or body.get("codex_revision") != revision
-                       or body.get("codex_api") != CFG.get("codex_api")):
-            raise RequestError("只能移除当前地址已保存的密钥")
-        url = options["base_url"]
-        old = codex_api.get_key(ROOT,url)
-        if not key and not old and not forget:
-            raise RequestError(codex_api.KEY_REQUIRED)
-        return (url,old,key) if key or forget else None
-    except (ImportError, ValueError) as exc:
-        raise RequestError(codex_api.VAULT_ERROR if isinstance(exc,ImportError) else str(exc)) from None
+        options = provider_api.validate_settings(body.get(api_field, CFG.get(api_field)), key)
+    except ValueError as exc:
+        raise RequestError(str(exc)) from None
+    new[api_field] = options
+    if options.get("keyless"):
+        if secret or forget:
+            raise RequestError("免密连接不能提交密钥。")
+        return None
+    if forget and (not revision or body.get(revision_field) != revision or body.get(api_field) != CFG.get(api_field)):
+        raise RequestError("只能移除当前地址已保存的密钥")
+    url = options["base_url"]
+    try:
+        old = provider_api.get_key(ROOT, url, key)
+    except (ImportError, ValueError):
+        raise RequestError(provider_api.VAULT_ERROR) from None
+    if not secret and not old and not forget:
+        raise RequestError(provider_api.KEY_REQUIRED)
+    return (key, url, old, secret) if secret or forget else None
+
+
+def _save_connections(changes, disk):
+    # Validate all seats before touching the vault. If any write fails, restore prior keys.
+    applied = []
+    try:
+        for key, url, old, secret in changes:
+            try:
+                provider_api.set_key(ROOT, url, secret, key)
+            except (ImportError, ValueError):
+                raise RequestError(provider_api.VAULT_ERROR) from None
+            applied.append((key, url, old))
+        save_cfg(disk)
+    except Exception:
+        rollback_failed = False
+        for key, url, old in reversed(applied):
+            try:
+                provider_api.set_key(ROOT, url, old, key)
+            except (ImportError, ValueError):
+                rollback_failed = True
+        if rollback_failed:
+            raise RequestError("恢复密钥失败，请检查 Windows 凭据管理器。") from None
+        raise
+
+
+def test_connection(body):
+    key = body.get("provider")
+    if not isinstance(key, str) or key not in provider_api.PROVIDERS:
+        raise RequestError("接入方式无效")
+    api_field = key + "_api"
+    proposed = {key + "_backend": "direct", api_field: body.get("options"),
+                key + "_key": body.get("secret", ""), key + "_revision": body.get("revision", "")}
+    cfg = {}
+    with _CFG_LOCK:
+        change = _connection_update(key, proposed, cfg)
+        seat = make_seat(cfg, key)
+        secret = change[-1] if change else ("" if seat.options.get("keyless") else seat._key())
+    # This explicit test never saves a setting or includes workspace, meeting or account data.
+    try:
+        seat.request("Reply with exactly OK.", secret, 30, RunHandle())
+    except AgentError as exc:
+        raise RequestError(str(exc)) from None
+    return {"ok": True}
 
 
 def apply_settings(body):
@@ -212,10 +282,6 @@ def apply_settings(body):
         if body["language"] not in ("zh", "en"):
             raise RequestError("界面语言只能是 zh 或 en")
         new["language"] = body["language"]
-    if "gemini_backend" in body:
-        if body["gemini_backend"] not in ("cli", "antigravity"):
-            raise RequestError("Gemini 的接法只能是 cli 或 antigravity")
-        new["gemini_backend"] = body["gemini_backend"]
     agent_new = {}
     agents_body = body.get("agents", {})
     if not isinstance(agents_body, dict) or any(k not in AGENTS for k in agents_body):
@@ -240,46 +306,43 @@ def apply_settings(body):
             upd[f] = v[f]
         if upd:
             agent_new[k] = upd
-    switch = bool({"codex_backend","codex_api","codex_key","forget_codex_key"}.intersection(body))
+    changed = [k for k in provider_api.PROVIDERS
+               if {k + "_backend", k + "_api", k + "_key", "forget_" + k + "_key"}.intersection(body)]
     orch = globals().get("ORCH")
-    with _CFG_LOCK, (orch._get_lock() if switch and orch else nullcontext()):
-        if switch and orch and any(j.state=="running" and "codex" in j.targets for j in orch.jobs.values()):
-            raise RequestError("Codex 仍在工作，请等本轮结束再切换接法。")
-        credential = _codex_update(body,new) if switch else None
+    with _CFG_LOCK, (orch._get_lock() if changed and orch else nullcontext()):
+        affected = set(changed)
+        if "gemini" in affected:
+            affected.add("antigravity")
+        if changed and orch and any(j.state == "running" and affected.intersection(j.targets) for j in orch.jobs.values()):
+            raise RequestError(provider_api.BUSY)
+        credentials = [item for k in changed if (item := _connection_update(k, body, new))]
         with open(CFG_PATH, encoding="utf-8-sig") as f:
             disk = json.load(f)  # 以磁盘上的为底，保留手动加的其他字段
         disk.update(new)
         disk.setdefault("agents", {})
         for k, upd in agent_new.items():
             disk["agents"].setdefault(k, {}).update(upd)
-        if credential:
-            url, old_secret, secret = credential
-            try:
-                codex_api.set_key(ROOT,url,secret)
-            except (ImportError,ValueError):
-                raise RequestError(codex_api.VAULT_ERROR) from None
-        try:
-            save_cfg(disk)
-        except Exception:
-            if credential:
-                codex_api.set_key(ROOT,url,old_secret)
-            raise
+        _save_connections(credentials, disk)
         # 写盘成功后再改内存：智能体和调度器引用的是同一批 dict，原地更新马上生效
         language_changed = "language" in new and new["language"] != ui_language()
         CFG.update(new)
         for k, upd in agent_new.items():
             CFG["agents"][k].update(upd)
-        if switch:
-            AGENTS["codex"] = make_codex(CFG)
-            MODEL_FIELD["codex"] = AGENTS["codex"].MODEL_FIELD
-            AUTH.clear("codex")
+        for k in changed:
+            active = "antigravity" if k == "gemini" and gemini_backend(CFG) == "antigravity" else k
+            if k == "gemini":
+                old = "gemini" if active == "antigravity" else "antigravity"
+                AGENTS.pop(old, None)
+                MODEL_FIELD.pop(old, None)
+                AUTH.clear(old)
+            AGENTS[active] = make_seat(CFG, active)
+            MODEL_FIELD[active] = AGENTS[active].MODEL_FIELD
+            AUTH.clear(active)
     if language_changed:
         threading.Thread(target=sync_project_titles, daemon=True).start()
     restart = []
     if SERVER_PORT and current_settings()["port"] != SERVER_PORT:
         restart.append("port")
-    if gemini_backend(CFG) != STARTED_GEMINI_BACKEND:
-        restart.append("gemini_backend")
     return current_settings(), restart
 
 
@@ -340,7 +403,7 @@ def parent_watcher(srv, pid, check=3.0, alive=None, sleep=time.sleep):
 def auth_watcher(interval=600, sleep=time.sleep, once=False):
     """启动时和之后每 10 分钟，主动查一次 Claude / Codex 的登录状态（失效就在右上角提示“需要登录”）。"""
     while True:
-        for agent in AGENTS.values():
+        for agent in list(AGENTS.values()):
             try:
                 agent.refresh_login()
             except Exception:
@@ -356,7 +419,7 @@ _PROJECT_TITLES_LOCK = threading.Lock()
 def sync_project_titles():
     """对已存在的项目尽力同步客户端显示名，按当前设置串行处理快速切换。"""
     with _PROJECT_TITLES_LOCK:
-        for a in AGENTS.values():
+        for a in list(AGENTS.values()):
             sync = getattr(a, "sync_project_title", None)
             if not sync or a.PLUGIN or not a.cfg.get("register_project", True):
                 continue
@@ -370,7 +433,7 @@ def sync_project_titles():
 
 def project_watcher():
     """DeepSeek：启动时还有没挂进桌面版项目的对话，就叫起后台小助手，等桌面版退出后挂进去。"""
-    for agent in AGENTS.values():
+    for agent in list(AGENTS.values()):
         if hasattr(agent, "projects"):
             try:
                 pr = agent.projects()
@@ -446,7 +509,7 @@ DIRECT_OPEN_EXTS = {".txt", ".log", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".w
 def output_roots():
     """所有对话共享的输出目录，以正式项目位置为准。"""
     roots = [WORKSPACE]
-    for a in AGENTS.values():
+    for a in list(AGENTS.values()):
         d = a.cfg.get("project_dir")
         if not d and a.PROJECT_FOLDER:
             d = os.path.join(ROOT, a.PROJECT_FOLDER)
@@ -707,7 +770,7 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/agents":
             # 每次打开/刷新网页都会调这里：顺便检查各家的桌面应用有没有在后台开着
             procs = running_processes()
-            self._json({"agents": [a.status(procs) for a in AGENTS.values()], "workspace": WORKSPACE})
+            self._json({"agents": [a.status(procs) for a in list(AGENTS.values())], "workspace": WORKSPACE})
         elif u.path == "/api/accounts":
             # 设置页“账号与安装”：每家装没装、登录了没有（会实际查一次登录状态，最多等十几秒）
             self._json({"accounts": accounts_status()})
@@ -755,7 +818,7 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/usage":
             # 账号剩余额度：Codex 走官方接口（不调模型），Claude 用最近一次调用带回的数据
             out = {}
-            for k, a in AGENTS.items():
+            for k, a in list(AGENTS.items()):
                 try:
                     out[k] = a.usage()
                 except Exception as e:
@@ -766,7 +829,7 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/settings":
             self._json({"settings": current_settings(), "app_mode": APP_MODE,
                         "options": {k: {"label": a.label, "models": a.models(), "settings": dict(a.SETTINGS)}
-                                    for k, a in AGENTS.items()}})
+                                    for k, a in list(AGENTS.items())}})
         elif u.path == "/api/jobs":
             with ORCH._get_lock():
                 jobs = list(ORCH.jobs.values())
@@ -801,11 +864,15 @@ class H(BaseHTTPRequestHandler):
             else:
                 page_seen(page)
             self._json({"ok": True, "app_mode": APP_MODE})
+        elif u.path == "/api/connection/check":
+            self._json(test_connection(body))
         elif u.path == "/api/login":
             # 右上角“登录”：Claude / Codex 弹出命令行登录窗口（浏览器里完成），Gemini 打开 Antigravity
             agent = body.get("agent")
             if not isinstance(agent, str) or agent not in AGENTS:
                 raise RequestError("agent 无效")
+            if AGENTS[agent].connection_kind() in ("direct", "keyless", "provider", "api_key"):
+                raise RequestError("请在模型与权限或本机工具中管理 API 登录。")
             try:
                 note = AGENTS[agent].start_login()
             except Exception as e:
@@ -815,6 +882,8 @@ class H(BaseHTTPRequestHandler):
             agent = body.get("agent")
             if not isinstance(agent, str) or agent not in AGENTS:
                 raise RequestError("agent 无效")
+            if AGENTS[agent].connection_kind() in ("direct", "keyless", "provider", "api_key"):
+                raise RequestError("请在模型与权限或本机工具中管理 API 登录。")
             try:
                 note = AGENTS[agent].logout()
             except Exception as e:
@@ -964,11 +1033,13 @@ class H(BaseHTTPRequestHandler):
             if lead not in targets:
                 raise RequestError("主持人或作者必须是所选成员")
             files = string_list(body.get("files", []), "files")
-            if "codex" in targets and getattr(AGENTS["codex"], "TEXT_ONLY", False):
-                if write or files or body.get("paths"):
-                    raise RequestError(codex_api.TEXT_ONLY)
-                if not AGENTS["codex"].check_login():
-                    raise RequestError(codex_api.KEY_REQUIRED)
+            for key in targets:
+                seat = AGENTS[key]
+                if getattr(seat, "TEXT_ONLY", False) is True:
+                    if write or files or body.get("paths"):
+                        raise RequestError(provider_api.TEXT_ONLY)
+                    if not seat.check_login():
+                        raise RequestError(provider_api.KEY_REQUIRED)
             conv = body.get("conv")
             if conv is not None and not isinstance(conv, str):
                 raise RequestError("conv 必须是对话 ID")
@@ -978,8 +1049,10 @@ class H(BaseHTTPRequestHandler):
                 raise RequestError("roles 必须是 {智能体: 不超过 200 字的角色说明}")
             roles = {k: v.strip() for k, v in roles.items() if k in targets and v.strip()}
             opts = {"write": write, "lead": lead, "rounds": rounds, "models": models}
-            if "codex" in targets:
-                opts["codex_revision"] = body.get("codex_revision", "")
+            revisions = body.get("api_revisions", {})
+            if not isinstance(revisions, dict):
+                raise RequestError(provider_api.CHANGED)
+            opts["api_revisions"] = revisions
             opts.update(meeting_options(body, mode))
             if roles:
                 opts["roles"] = roles
@@ -1012,7 +1085,10 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/usage/claude":
             # 用户点“查询”：一次最小的 Haiku 调用，换来最新的额度数据
             try:
-                self._json({"usage": AGENTS["claude"].probe_usage()})
+                seat = AGENTS["claude"]
+                if getattr(seat, "TEXT_ONLY", False) is True or seat.connection_kind() == "api_key":
+                    return self._json({"usage": {"ok": False, "note": "API 用量和费用请在服务商后台查看。"}})
+                self._json({"usage": seat.probe_usage()})
             except Exception as e:
                 self._json({"error": f"查询失败：{e}"}, 500)
         elif u.path == "/api/sessions/reset":

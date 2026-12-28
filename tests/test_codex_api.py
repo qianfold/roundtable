@@ -92,7 +92,7 @@ class NativeLogin(unittest.TestCase):
 
 class CredentialBinding(unittest.TestCase):
     def test_vault_is_bound_to_installation_and_base(self):
-        import codex_api
+        import provider_api
         rows = {}
         def read(target, kind):
             if target not in rows:
@@ -100,31 +100,35 @@ class CredentialBinding(unittest.TestCase):
                 error.winerror = 1168
                 raise error
             return rows[target]
+        def write(row, flags):
+            self.assertIsInstance(row["CredentialBlob"], str)
+            rows[row["TargetName"]] = dict(row, CredentialBlob=row["CredentialBlob"].encode("utf-16-le"))
         vault = SimpleNamespace(CRED_TYPE_GENERIC=1, CRED_PERSIST_LOCAL_MACHINE=2,
-            CredRead=read, CredWrite=lambda row, flags: rows.update({row["TargetName"]:row}),
+            CredRead=read, CredWrite=write,
             CredDelete=lambda target, kind: rows.pop(target))
         with patch.dict(sys.modules, {"win32cred":vault}), tempfile.TemporaryDirectory() as d:
             url = "https://example.invalid/v1"
-            codex_api.set_key(d, url, "fixture")
-            self.assertEqual(codex_api.get_key(d, url), "fixture")
-            self.assertFalse(codex_api.get_key(d, url + "/other"))
-            self.assertFalse(codex_api.get_key(Path(d, "copy"), url))
+            provider_api.set_key(d, url, "fixture")
+            self.assertEqual(provider_api.get_key(d, url), "fixture")
+            self.assertFalse(provider_api.get_key(d, url + "/other"))
+            self.assertFalse(provider_api.get_key(Path(d, "copy"), url))
             row = next(iter(rows.values()))
             row["CredentialBlob"] = b"\xff"
-            with self.assertRaisesRegex(ValueError, codex_api.VAULT_ERROR):
-                codex_api.get_key(d, url)
-            codex_api.set_key(d, url, "")
-            self.assertFalse(codex_api.get_key(d, url))
+            with self.assertRaisesRegex(ValueError, provider_api.VAULT_ERROR):
+                provider_api.get_key(d, url)
+            provider_api.set_key(d, url, "")
+            self.assertFalse(provider_api.get_key(d, url))
 
 
 class DirectConnection(unittest.TestCase):
     def setUp(self):
-        import codex_api
-        self.api=codex_api
+        import provider_api
+        self.api=provider_api
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
         self.calls=[]
+        self.headers=[]
         self.response={"status":"completed","output":[{"type":"message","role":"assistant",
             "content":[{"type":"output_text","text":"received"}]}],"usage":{"input_tokens":9,"output_tokens":2}}
         self.status=200
@@ -137,6 +141,7 @@ class DirectConnection(unittest.TestCase):
             def do_POST(self):
                 data=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 case.calls.append((self.path,self.headers.get("Authorization"),data))
+                case.headers.append({k.lower():v for k,v in self.headers.items()})
                 case.start.set()
                 case.wait.wait(10)
                 body=json.dumps(case.response).encode()
@@ -157,7 +162,7 @@ class DirectConnection(unittest.TestCase):
         self.base=f"http://127.0.0.1:{httpd.server_port}/v1"
         self.options={"base_url":self.base,"model":"provider/demo-model","protocol":"responses"}
         self.secret="fixture-private-key"
-        mock=patch.object(codex_api,"get_key",return_value=self.secret)
+        mock=patch.object(provider_api,"get_key",return_value=self.secret)
         self.vault=mock.start()
         self.addCleanup(mock.stop)
         self.addCleanup(agents.AUTH.clear,"codex")
@@ -199,7 +204,7 @@ class DirectConnection(unittest.TestCase):
         engine=Orchestrator({"codex":current},str(self.root),{"timeout":8},str(self.root/"jobs"))
         for revision in ["", old.status([])["connection_id"]]:
             with self.assertRaises(ValueError):
-                engine.start("direct","private",["codex"],[],{"codex_revision":revision})
+                engine.start("direct","private",["codex"],[],{"api_revisions":{"codex":revision}})
         self.assertFalse(self.calls)
 
     def test_incomplete_and_blank_responses_fail(self):

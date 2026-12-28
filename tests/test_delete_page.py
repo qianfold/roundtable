@@ -41,7 +41,8 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_interrupted_agent_clock", "ui_quota_review", "ui_quota_review_en", "ui_isolation_baseline_accept", "ui_isolation_baseline_cancel",
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved",
          "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en",
-         "ui_codex_api", "ui_codex_api_en", "ui_plugin_guide_en", "ui_workflow_messages_en"]
+         "ui_codex_api", "ui_codex_api_en", "ui_plugin_guide_en", "ui_workflow_messages_en",
+         "ui_all_connections", "ui_all_connections_en"]
 BOOT = r"""
 <script>
 const fixture = (() => {
@@ -134,7 +135,11 @@ const fixture = (() => {
     const path = new URL(url, location.href).pathname;
     // 在线心跳和设置不算进被测操作（不计数、不影响“请求是否结束”的判断）
     if (path === "/api/ping") return Response.json({ok:true,app_mode:false});
-    if (scenario.startsWith("ui_codex_api") || scenario==="ui_plugin_guide_en") {
+    if (scenario.startsWith("ui_codex_api") || scenario==="ui_plugin_guide_en" || scenario.startsWith("ui_all_connections")) {
+      if (path==="/api/connection/check") {
+        (stages.probes ||= []).push(JSON.parse(opts.body));
+        return Response.json({ok:true});
+      }
       if (path==="/api/agents") return Response.json({workspace:"test",agents:[{
         key:"codex",label:"Codex",short:"Codex",color:"#444",available:true,running:true,
         models:["provider/demo"],default_model:"provider/demo",text_only:true,connection_id:"demo"
@@ -352,6 +357,44 @@ const fixture = (() => {
   }
   async function uiCase(){
     const el = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+    if (scenario.startsWith("ui_all_connections")) {
+      el("#settingsBtn").click();
+      await until(()=>el("#settings").open,900);
+      el('.set-nav [data-page="models"]').click();
+      const results={}, en=scenario.endsWith("_en");
+      for (const k of ["claude","codex","gemini","deepseek"]) {
+        const lookup=s=>el("#"+k+s), change=x=>x.dispatchEvent(new Event("change"));
+        const mode=el("#set"+k[0].toUpperCase()+k.slice(1));
+        mode.value="direct";change(mode);
+        const config=el(".provider-settings[data-provider='"+k+"']");
+        const content=config.innerText;
+        const labels=en ? !/[一-鿿]/.test(content)&&content.includes("Test connection") : content.includes("测试连接");
+        const api=lookup("ApiBase"), key=lookup("ApiKey");
+        const setBase=value=>{api.value=value;api.dispatchEvent(new Event("input"))};
+        const masked=key.type==="password"&&!lookup("Direct").hidden;
+        key.value="wrong-base";
+        setBase("http://127.0.0.1:18888/v1");
+        const clear=!key.value&&!lookup("NoKeyRow").hidden;
+        lookup("NoKey").checked=true;change(lookup("NoKey"));
+        const noKey=key.disabled;
+        setBase("https://example.invalid/v1");
+        const guarded=lookup("NoKeyRow").hidden&&!key.disabled&&!lookup("NoKey").checked;
+        lookup("ApiModel").value="test-id";
+        key.value="fake-"+k;
+        lookup("Test").click();
+        await until(()=>!lookup("Test").disabled,800);
+        const success=lookup("Result").classList.contains("ok");
+        results[k]=labels&&masked&&clear&&noKey&&guarded&&success&&!submitted;
+      }
+      el("#setSave").click();
+      await until(()=>submitted && !el("#setSave").disabled,1000);
+      const order=(stages.probes||[]).map(p=>p.provider).join(",");
+      const saved=Object.keys(results).every(k=>submitted?.[k+"_backend"]==="direct" &&
+        submitted?.[k+"_api"]?.model==="test-id" && submitted?.[k+"_key"]==="fake-"+k &&
+        !el("#"+k+"ApiKey").value);
+      return {scenario,passed:!uncaught && Object.values(results).every(Boolean) && saved &&
+        order==="claude,codex,gemini,deepseek",order,saved,results,uncaught};
+    }
     if (scenario==="ui_workflow_messages_en") {
       const probe=["初选提案 · sample（2 秒）","独立验收 2","全员评选","分工执行 / codex","制定分工",
         "方案及分工已就绪，请确认后开始执行。","核验 4 项，待处理 1 项。仅标注复算和原文匹配的项目经过本地检查。",

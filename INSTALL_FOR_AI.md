@@ -37,7 +37,7 @@
    用户自己装的话，让他双击 `安装.bat`：会打开图形安装窗口（中文 / English），效果一样。
    脚本会：
    - 没有 Python 3.10+ 时用 winget 装 Python 3.14（只装给当前用户）
-   - `pip install -r requirements.txt`（pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2）
+   - `pip install -r requirements.txt`（pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2、xlrd、anthropic）
    - 没有 WebView2 运行库时安装；安装 Poppler（读 PDF，可选，失败不影响）
    - 编译桌面窗口程序 `app\圆桌.exe`，在桌面和开始菜单放“圆桌”图标
    - 只有加了 `-Agents` 时，才用 winget 安装选中的智能体：Claude Code（`Anthropic.ClaudeCode` 命令行 + `Anthropic.Claude` 桌面版）、
@@ -55,7 +55,7 @@
      （或者用户自己在系统环境变量里设 `DEEPSEEK_API_KEY`——这一步让用户自己做，你不要碰 Key）
 
 5. **启动并确认**：让用户双击桌面“圆桌”图标（或运行 `start.bat`）。窗口右上角会显示四家的状态：
-   Claude、DeepSeek 和 Antigravity 需要对应的桌面应用开着。官方 Gemini CLI、本机 Codex 和 API 直连无需打开桌面窗口。显示“需要登录”时，让用户点该席位的【登录】并按提示完成。
+   四家的桌面接法需要打开对应应用。使用本机 CLI 或 API 直连时无需桌面窗口。四家均可由用户在【模型与权限】中填入服务商地址或回环端口并自行测试直连。测试会调用模型，可能计费。显示“需要登录”时，让用户点该席位的【登录】并按提示完成。
    可以请用户在输入框里发一句“你好，回复一句话确认你在线”，装了的几家都回复就装好了。
 
 6. （可选）**检查安装目录**。以下三项抽查服务端、集成功能和网页；开发改动的完整验收命令见 `AGENTS.md`。

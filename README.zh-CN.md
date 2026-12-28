@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-圆桌是一款 Windows 桌面应用，让 **Claude Code、Codex、Gemini、DeepSeek 和插件接入的 AI** 在同一场对话中协作。你可以对比独立回答、匿名评审草稿、辩论方案，也可以让工作流自动分工、整合与核验。各席使用你自己的服务商账号。Codex 支持桌面版、沿用本机 API 登录和直接调用文本 API。
+圆桌是一款 Windows 桌面应用，让 **Claude Code、Codex、Gemini、DeepSeek 和插件接入的 AI** 在同一场对话中协作。你可以对比独立回答、匿名评审草稿、辩论方案，也可以让工作流自动分工、整合与核验。各席使用你自己的服务商账号。四家均可通过官方账号、本机工具或文本 API 参会，支持自定义服务商地址和本机端口。
 
 ## 下载 / Download
 
@@ -46,37 +46,41 @@
 |---|---|
 | Windows 10 / 11（64 位） | 桌面窗口用系统自带的 .NET Framework 编译、WebView2 显示 |
 | Python 3.10 以上 | 推荐 3.14（DeepSeek 对话被桌面版占用时能完整复制接续）；依赖见 `requirements.txt` |
-| Claude Code | 命令行 `claude` 已登录；Claude 桌面版开着时 Claude 才显示为在线 |
+| Claude Code | 可用 Claude Code 登录或直连 Messages。普通账号若要关闭桌面版请选【本机 Claude】 |
 | Codex | 支持桌面版、本机已有登录或 API 直连，见下方接入方式 |
 | Gemini CLI | 官方命令行（`npm install -g @google/gemini-cli`，在设置中点【安装】或用 `install.ps1 -Agents gemini` 安装，缺少 Node.js 时会先安装它）；在圆桌右上角 Gemini 旁点【登录】，在浏览器里用 Google 账号登录一次。新装默认走它 |
-| Antigravity（可选） | 想让 Gemini 走 Antigravity 本地进程时用：⚙ 设置 →“Gemini 走哪条路”选 Antigravity，用的时候要开着它 |
-| DeepSeek Harness 桌面版 | 已登录，开着时 DeepSeek 显示为在线；在 ⚙ 设置里勾“沿用桌面版登录”，或者设环境变量 `DEEPSEEK_API_KEY` |
+| Antigravity（可选） | 想让 Gemini 走 Antigravity 本地进程时用：在【模型与权限 → Gemini 接入方式】选 Antigravity，用的时候要开着它 |
+| DeepSeek Harness 桌面版 | 桌面账号请打开 Harness 并授权沿用登录。也可以使用本机 `DEEPSEEK_API_KEY`，或直接填 API 地址和密钥 |
 | 或：社区版 DSH NEXT | 和官方版合在 DeepSeek 一栏，装哪个用哪个（同一套 dsh 命令行、同一个 `~/.dsh`，会话互通）。两个都装了时用开着的那个；都开着或都没开时默认官方版，⚙ 设置里可以勾“优先用 DSH NEXT” |
 
-四家不必都装。Claude、DeepSeek 和选用 Antigravity 的 Gemini 需要对应桌面应用开着。官方 Gemini CLI 只需命令行可用并已登录。
+四家可以按需安装。通过 API 直连时无需安装对应客户端。使用桌面接法时，请打开相应应用并完成登录。
 
-### Codex 接入方式
+### 四家登录、本机工具与 API 端口
 
-打开 **设置 → 模型与权限 → Codex 接入方式**，等本轮结束后保存即可生效。四种接法共用原来的 Codex 席位。
+在【设置 → 账号与安装】里发起官方账号登录，浏览器授权、验证码或客户端确认由本人完成。在【模型与权限】中可以分别选择每一席的接法，等当前轮结束后保存即生效。“已配置密钥”只说明本机有配置，模型权限要用请求验证。
 
-| 接法 | 适用情况 |
-|---|---|
-| **自动识别**（默认） | 沿用已有配置。`codex login status` 显示已配置 API 密钥，或本机 Codex 顶层配置使用自定义 `model_provider` 时，可关闭桌面版。其余登录沿用原来的桌面要求。 |
-| **Codex 桌面版** | 保持原来的操作习惯，打开客户端，沿用已有项目和会话。 |
-| **本机 Codex** | 已有可用的 `codex.exe` 和登录或服务商配置，希望关掉桌面版后继续用本机文件工具、沙箱和会话。 |
-| **API 直连** | 没装 Codex 也可以用。选择 Responses 或 Chat Completions，填写 API 基础地址、模型 ID 和密钥。仅支持文本。 |
+| 席位 | 官方账号与本机工具 | API 直连协议和默认基础地址 |
+|---|---|---|
+| Claude | 在浏览器中登录 Claude Code。自动识别时，普通账号沿用桌面检查。选择【本机 Claude】可关闭桌面版。已配置 `ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` 时也可免开窗口。 | 官方 Anthropic SDK 的 Messages，`https://api.anthropic.com`。兼容网关要求旧式请求头时选 Messages (x-api-key)。 |
+| Codex | 桌面客户端或本机 `codex.exe`。自动识别已有 API 登录和自定义服务商。用其他登录方式关闭桌面版时，可选【本机 Codex】。 | Responses，`https://api.openai.com/v1`。兼容服务也可选 Chat Completions。 |
+| Gemini | Gemini CLI 使用 Google 登录或 `GEMINI_API_KEY`。也可以选已启动的 Antigravity，登录和本机服务端口由它管理。 | generateContent，`https://generativelanguage.googleapis.com/v1beta`。填模型 ID 时去掉 `models/`。选 Chat Completions 时按服务商文档填写兼容地址。 |
+| DeepSeek | 选择【沿用 Harness 桌面账号】即授权使用已登录的 Harness 或 DSH NEXT。【本机 Harness】使用 `DEEPSEEK_API_KEY` 和已安装的工具，无需打开窗口。自动识别沿用之前的桌面登录授权。 | Chat Completions，`https://api.deepseek.com`。 |
+
+**服务商地址和本机端口**。选【API 直连】和相应协议，填服务商已开通的模型 ID。本机网关可填 `http://127.0.0.1:8080/v1` 这样的地址，保留服务要求的路径前缀，圆桌会补上具体请求路径。远程服务须用 HTTPS。只有回环地址才可手动勾选【此本机服务无需密钥】，勾选后不发送保存过的密钥。无需修改圆桌自己的服务端口。
+
+1. 在密码框填写密钥。点【测试连接】会用当前表单发送一条固定短消息，不保存设置，不会带上会议内容。这次请求可能产生费用。
+2. 点【保存】，在参会条手动勾选 API 席位。正式参会时，会议文字和相关历史会发给对应服务商，包括其他成员引用的内容。
+3. 直连仅支持文本。本轮请移除附件、所选路径并关闭【允许改文件】。需要处理本机文件、使用沙箱或继续原生项目时，请改用本机工具。暂停的工作流应恢复原接法再续跑。
+
+Windows 凭据管理器按 Windows 用户、安装目录、服务商和基础地址分别保管密钥。配置文件和会议记录不保存密钥。同一地址留空可以沿用旧密钥。【移除已保存的密钥】只影响当前直连项。移动安装目录后需要重新填写。换地址或卸载后，旧凭据仍保存在 Windows 中，可在【Windows 凭据】核对地址后移除无用的 `Roundtable/<服务商>/…` 条目。用量和账单请在服务商后台查看。
+
+想同时保留四家并增加第五席，请看[插件接入指南](docs/接入新AI.md)。
+
+### 沿用本机 Codex 的 API 登录
 
 **本机已经能用 Codex**。保留现有登录即可。若自动识别失败，可在自己的终端里运行 `codex login status`，确认圆桌能找到 `codex.exe`，然后选【本机 Codex】。程序不在 PATH 时，可在 `config.json` 的 `agents.codex.path` 中填写它的绝对路径。自定义服务商可能单独鉴权，启动圆桌时请沿用相同的 `CODEX_HOME` 和服务商环境变量。“已配置密钥”表示本机有配置，服务商会在发请求时验证。
 
 **首次用 API 密钥登录本机 Codex**，且 PowerShell 环境里已设置相应变量时，可以按官方方式运行 `$env:OPENAI_API_KEY | codex login --with-api-key`。该命令会改变当前登录，已有可用登录时跳过。详见 [Codex 登录说明](https://developers.openai.com/codex/auth/) 和 [自定义服务商配置](https://developers.openai.com/codex/config-advanced/)。
-
-**直接配置 API**。使用 OpenAI 时，协议选 Responses，基础地址填 `https://api.openai.com/v1`。使用兼容服务商时，按对方文档选择协议和地址，去掉末尾的 `/responses` 或 `/chat/completions`。地址须使用 HTTPS，本机回环服务可用 HTTP。模型 ID 填自己的账号有权限使用的型号。保存后，在参会条手动勾选 **Codex API**，新建对话，发一句简短问题试用。
-
-- 参会文字和相关历史会发给指定服务商，包括其他成员引用的内容。请求可能产生费用，用量和账单在服务商后台查看。
-- 直连仅支持文本。请移除附件和所选路径，关闭本轮的【允许改文件】。需要操作本机文件、调用工具或续接 Codex 项目时，请选【本机 Codex】。暂停的工作流应恢复原接法后再续跑。
-- 密钥由当前用户的 Windows 凭据管理器保管，按安装目录和基础地址区分。配置文件和会议记录里不保存密钥。同一地址留空可以沿用已保存的密钥。【移除已保存的密钥】只影响当前地址。改地址或卸载后，旧凭据仍在 Windows 中。可在【Windows 凭据】中按服务地址核对后移除旧的 `Roundtable/Codex/…` 条目。移动安装目录后需要重新填写密钥。
-
-要保留 Codex 并另外加一席，可参照[第五席插件指南](docs/接入新AI.md)。
 
 ### 界面语言（中文 / English）
 
@@ -251,7 +255,7 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
 |---|---|
 | 默认模型 | 每家打开界面时默认选中的模型和思考强度；对话里随时可以改 |
 | 允许 Claude 运行命令 | 只在勾了“允许改文件”时生效 |
-| 让 DeepSeek 沿用桌面版登录 | 不勾时 DeepSeek 只认环境变量 `DEEPSEEK_API_KEY`；勾上后用 DeepSeek Harness 桌面版里登录的账号 |
+| 让 DeepSeek 沿用桌面版登录 | 自动识别模式下，不勾时 DeepSeek 只认环境变量 `DEEPSEEK_API_KEY`；勾上后用 DeepSeek Harness 桌面版里登录的账号 |
 | 默认模式 | 打开界面时选中的模式 |
 | 单次超时 | 设为 0 表示不限时（新安装默认）。圆桌会等待模型交稿，可随时点【停止】。已有安装可将原来的秒数改为 0。设置为 60–7200 秒时，Codex、DeepSeek 和官方 Gemini CLI 按单次答复计时。Claude 按无输出时间计时，总时长最多为设定值的 2 倍，超时保留已写出的内容。Antigravity 按无进展时间计时，总时长最多为设定值的 4 倍。 |
 | 打开方式 | 独立桌面窗口（推荐）、浏览器的应用窗口、默认浏览器的新标签页；下次启动生效 |
@@ -266,7 +270,7 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
 | `agents.<家>.project_dir` | 这家的项目文件夹（默认是本文件夹里的 `圆桌claude` 等，不存在会自动建） |
 | `agents.<家>.register_project` | 设成 `false` 就不把对话挂进那家应用的项目里（默认挂） |
 | `agents.claude.allow_mcp` | “允许改文件”时 Claude 还能用的 MCP 工具，如 `["mcp__xxx"]`。MCP 要先用 `claude mcp add --scope user …` 登记给命令行版 Claude |
-| `gemini_backend` | `cli` 使用官方 Gemini CLI（新装默认），`antigravity` 使用桌面应用。也可在“模型与权限”切换，重开圆桌生效 |
+| `gemini_backend` | `cli` 使用官方 Gemini CLI（新装默认），`antigravity` 使用桌面应用。也可选 `direct` 走文本 API，在“模型与权限”切换后即时生效 |
 
 ## 关闭时正在跑的任务
 
@@ -306,7 +310,7 @@ Antigravity 没有公开接口），以及这个对话的上下文占用和缓�
 | `debate_choices.py` | 选中稿的定稿确认和逐项表决 |
 | `debate_ties.py` / `debate_tie_flow.py` | 四席平票的核验、原稿选择和修订流程 |
 | `agents.py` | 各智能体的适配器、通用命令行适配器 `CliAgent` 和插件加载 |
-| `codex_api.py` | 直连文本 API 和 Windows 凭据管理 |
+| `provider_api.py` | 直连文本 API 和 Windows 凭据管理 |
 | `docs/接入新AI.md` / `docs/add-ai.md` / `docs/plugin-examples/` | 新 AI 接入指南（设置页里能看）和插件样例 |
 | `plugins/` | 你自己加的 AI 插件（本机数据，更新不会动，不进 git） |
 | `static/index.html` | 界面骨架（访问令牌那一行必须留在这里，窗口程序靠它读令牌） |

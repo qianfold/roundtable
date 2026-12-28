@@ -7,6 +7,8 @@
   "auto_exit": true,
   "gemini_backend": "cli",
   "codex_backend": "auto",
+  "claude_backend": "auto",
+  "deepseek_backend": "auto",
   "language": "zh",
   "agents": {
     "claude": {

@@ -191,13 +191,13 @@ Note 'Python' '正常' $pyNote
 
 # ---------- 2. Python 依赖 ----------
 if ($CheckOnly) {
-    $missing = & $py.Exe -c "import importlib.util as u;print(','.join(m for m in ['webview','win32com','PIL','imageio_ffmpeg','pypdfium2','xlrd'] if not u.find_spec(m)))"
+    $missing = & $py.Exe -c "import importlib.util as u;print(','.join(m for m in ['webview','win32com','PIL','imageio_ffmpeg','pypdfium2','xlrd','anthropic'] if not u.find_spec(m)))"
     Note 'Python 依赖' ($(if ($missing) { '缺' } else { '正常' })) ($(if ($missing) { "缺：$missing" } else { 'requirements.txt 里的都装了' }))
 } else {
     Say '装' 'python -m pip install -r requirements.txt'
     & $py.Exe -m pip install --user --disable-pip-version-check -r (Join-Path $Root 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { Note 'Python 依赖' '失败' 'pip 安装失败，看上面的报错（常见原因：网络；可以换国内镜像：加 -i https://pypi.tuna.tsinghua.edu.cn/simple）'; }
-    else { Note 'Python 依赖' '正常' 'pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2、xlrd' }
+    else { Note 'Python 依赖' '正常' 'pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2、xlrd、anthropic' }
 }
 
 # ---------- 3. WebView2 运行库（桌面窗口要用；Windows 11 自带） ----------
@@ -257,7 +257,7 @@ $agentDefs = @(
         Login = '打开圆桌，点右上角 Claude 旁的【登录】，在浏览器里登录 Anthropic 账号；Claude 桌面版也登录同一个账号（圆桌要求桌面版开着才把 Claude 当成在线）' },
     [pscustomobject]@{ Key = 'codex'; Name = 'ChatGPT Codex'; Test = { [bool](Get-Command codex.exe,codex.cmd -CommandType Application -ErrorAction SilentlyContinue) -or [bool](Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue) }
         Ids = @('OpenAI.ChatGPT'); Page = 'https://openai.com/codex'
-        Login = '可用 Codex 桌面版，或沿用本机 Codex 已有的登录。也可在圆桌的“模型与权限”中配置 API 直连（仅文本）' },
+        Login = '可用 Codex 桌面版或本机已有的登录。四家均可在圆桌“模型与权限”中配置 API 直连（仅文本）' },
     [pscustomobject]@{ Key = 'gemini'; Name = 'Gemini CLI（官方命令行）'; Test = { [bool](Get-Command gemini -ErrorAction SilentlyContinue) -or (Test-Path "$env:APPDATA\npm\gemini.cmd") }
         Ids = @(); Npm = '@google/gemini-cli'; Page = 'https://github.com/google-gemini/gemini-cli'
         Login = '打开圆桌，点右上角 Gemini 旁的【登录】，在浏览器里用自己的 Google 账号登录（或者自己设环境变量 GEMINI_API_KEY）' },

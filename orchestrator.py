@@ -23,7 +23,7 @@ import debate_tie_flow
 import panel
 import evidence
 import cooperation
-import codex_api
+import provider_api
 from debate_choices import CHECK_INSTRUCTIONS, ChoiceAgenda, confirmation, protocol_lines
 from tools.attachment_scope import SelectedFiles
 from tools.zip_materials import prepare_zip_materials
@@ -1180,14 +1180,21 @@ class Orchestrator:
         with self._get_lock():
             if getattr(self, "closing", False):
                 raise ValueError("服务正在关闭，不能再发送")
-            if "codex_revision" in opts_copy:
-                if opts_copy.pop("codex_revision") != getattr(self.agents.get("codex"), "connection_id", ""):
-                    raise ValueError(codex_api.CHANGED)
-            if "codex" in unique_targets and getattr(self.agents.get("codex"), "TEXT_ONLY", False):
-                if files_copy or selected_paths or opts_copy.get("write"):
-                    raise ValueError(codex_api.TEXT_ONLY)
-                options = self.agents["codex"].options
-                opts_copy["direct_api"] = dict(options)
+            # Bind the selected text-only routes to this turn while the seat registry is locked.
+            revisions = opts_copy.pop("api_revisions", None)
+            routes = {}
+            for key in unique_targets:
+                seat = self.agents.get(key)
+                direct = getattr(seat, "TEXT_ONLY", False) is True
+                if revisions is not None and revisions.get(key, "") != (seat.connection_id if direct else ""):
+                    raise ValueError(provider_api.CHANGED)
+                if direct:
+                    if files_copy or selected_paths or opts_copy.get("write"):
+                        raise ValueError(provider_api.TEXT_ONLY)
+                    routes[key] = dict(seat.options)
+            opts_copy.pop("direct_api", None)
+            if routes:
+                opts_copy["direct_api"] = routes
             job = self.jobs.get(conv_id) if conv_id else None
             if conv_id and not job:
                 raise ValueError("这个对话不存在了")
@@ -1609,12 +1616,11 @@ class Orchestrator:
         write = job.opts.get("write", False) if write is None else write
         agent = self.agents[key]
         deepseek_opening = getattr(prompt, "deepseek_debate_opening", False)
-        if key == "codex":
-            route = getattr(agent, "options", None) if getattr(agent, "TEXT_ONLY", False) else None
-            if job.opts.get("direct_api") != route:
-                raise AgentError("Codex 接法或地址已变更，请恢复原设置后续跑，或开始新一轮。")
-            if route and (write or job.files or job.opts.get("paths")):
-                raise AgentError(codex_api.TEXT_ONLY)
+        route = agent.options if getattr(agent, "TEXT_ONLY", False) is True else None
+        if (job.opts.get("direct_api") or {}).get(key) != route:
+            raise AgentError("接法或地址已变更，请恢复原设置后续跑，或开始新一轮。")
+        if route and (write or job.files or job.opts.get("paths")):
+            raise AgentError(provider_api.TEXT_ONLY)
         deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
         model = model_override or (job.opts.get("models") or {}).get(key) or agent.default_model()
         with job.lock:

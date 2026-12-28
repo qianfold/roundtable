@@ -491,14 +491,19 @@ async function loadAccounts(){
       if (!a.logout && a.logged_in === true)
         note = "这家没有退出登录的命令，换账号请在它自己的界面里操作";
     }
-    if (a.key==="codex" && a.installed && ["direct","provider","api_key"].includes(a.connection)) {
-      const t=meetingText, direct=a.connection==="direct";
+    if (a.installed && ["direct","keyless","provider","api_key"].includes(a.connection)) {
+      const t=meetingText, direct=a.connection==="direct" || a.connection==="keyless";
       const saved=direct ? a.logged_in : a.connection==="api_key";
-      state=saved ? t("已配置密钥","Key configured") : direct ? t("待设置","Setup needed") : t("本机服务商","Local provider");
-      note=direct ? t("API 直连 · 仅文本。在“模型与权限”管理密钥。","Direct API · Text only. Manage the key under Models & permissions.") :
-        t("沿用本机 Codex 配置，实际请求时验证。","Uses local Codex settings. The provider verifies requests.");
-      cls=saved?"ok":"unknown";
+      state=a.connection==="keyless" ? t("本机免密","Local, no key") :
+        saved ? t("已配置密钥","Key configured") : direct ? t("待设置","Setup needed") : t("本机服务商","Local provider");
+      note=direct ? t("仅文本。可在模型与权限中测试连接。","Text only. Test under Models & permissions.") :
+        t("沿用本机配置，实际请求时验证。","Uses local settings. The provider verifies requests.");
+      cls="unknown";
       btns=[];
+    }
+    const provider=a.key==="antigravity" ? "gemini" : a.key;
+    if (providers.includes(provider) && (!a.installed || !btns.length)) {
+      btns.push(`<button type="button" class="btn ghost" data-act="configure" data-k="${esc(provider)}">${meetingText("接入设置","Connection")}</button>`);
     }
     return `<div class="acct-row" data-k="${esc(a.key)}"><span class="acct-icon" style="background:${esc(a.color)}"></span>
       <span class="acct-name">${name} 账号${a.plugin ? ` <span class="tag" title="来自插件 ${esc(a.plugin)}">插件</span>` : ""}</span><span class="acct-state ${cls}">${esc(state)}</span>
@@ -515,6 +520,12 @@ $("#acctList").addEventListener("click", async e => {
   const b = e.target.closest("button[data-act]");
   if (!b) return;
   const k = b.dataset.k, act = b.dataset.act, name = SHORT[k] || labels[k] || k;
+  if (act==="configure") {
+    $('.set-nav [data-page="models"]').click();
+    $(modeId(k)).focus();
+    $(modeId(k)).scrollIntoView({block:"center"});
+    return;
+  }
   if (act === "login") {
     runLogin(k, b, false);
     setTimeout(loadAccounts, 500);
@@ -548,14 +559,14 @@ async function refreshAgentStatus(force){
 // 重新生成参会条，保留勾选和主持人：原来就可用的保持原样；刚变可用的默认勾上；变不可用的灰掉、取消勾选
 async function rebuildAgents(data){
   const checked = new Set(selected()), had = new Set(agents.filter(a => a.ok).map(a => a.key));
-  const oldConnection=agents.find(a=>a.key==="codex")?.connection_id;
+  const oldConnections=new Map(agents.map(a=>[a.key,a.connection_id]));
   const lead = $("#lead").value;
   await loadAgents(data);
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => {
     if (cb.disabled) return;
     const seat=agents.find(a=>a.key===cb.value);
     cb.checked = seat?.text_only
-      ? had.has(cb.value) && checked.has(cb.value) && oldConnection===seat.connection_id
+      ? had.has(cb.value) && checked.has(cb.value) && oldConnections.get(cb.value)===seat.connection_id
       : had.has(cb.value) ? checked.has(cb.value) : true;
   });
   syncLead();
@@ -629,7 +640,7 @@ function meterHtml(k){
         ? `<div>${esc(w.name)} 剩 <b class="${pctCls(w.left)}">${w.left}%</b>${w.resets ? `（${fmtReset(w.resets)} 刷新）` : ""}</div>${bar(w.left, pctCls(w.left))}`
         : `<div>${esc(w.name)} <b class="${w.low ? "warn" : ""}">${esc(String(w.value))}</b>${w.low ? "（快用完了）" : ""}</div>`).join("")
     : `<div>${esc(u.note || "额度：查询中…")}</div>`;
-  const refresh = k === "claude" ? ` <a href="#" class="probe" title="用一次很小的 Haiku 调用读取最新额度">查询额度</a>`
+  const refresh = k === "claude" && !agents.some(a=>a.key===k && (a.text_only || a.connection==="api_key")) ? ` <a href="#" class="probe" title="用一次很小的 Haiku 调用读取最新额度">查询额度</a>`
     : (k === "deepseek" && u.top_up && /^https:\/\/platform\.deepseek\.com\//.test(u.top_up)) ? ` <a href="${esc(u.top_up)}" target="_blank" rel="noopener" title="打开 DeepSeek 开放平台充值">充值</a>` : "";
   const title = k === "deepseek" ? "账户余额（按量付费）" : "账号额度";
   const ctx = s.context_pct != null ? `上下文 ${s.context_pct}%${bar(s.context_pct, s.context_pct >= 90 ? "bad" : s.context_pct >= 70 ? "warn" : "")}`
@@ -1083,7 +1094,8 @@ $("#f").onsubmit = async e => {
                   models: Object.fromEntries(targets.filter(k => choices[k]).map(k => [k, choices[k]])), conv: cur,
                   roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
                   isolate: mode === "collab" && $("#write").checked && $("#isolate").checked};
-    if (targets.includes("codex")) body.codex_revision=agents.find(a=>a.key==="codex")?.connection_id || "";
+    body.api_revisions=Object.fromEntries(agents.filter(a=>a.text_only && targets.includes(a.key))
+      .map(a=>[a.key,a.connection_id]));
     await Promise.all([...files, ...paths].map(settled));
     const selectedPaths = paths.filter(entry => !entry.removed && owner.paths.includes(entry));
     const invalid = selectedPaths.find(entry => entry.error);
@@ -1143,10 +1155,10 @@ function sendBlocker(){
     return draft.files.length || draft.paths.length ? "只有附件还不够：请再写一句要怎么处理它们" : "先写下要说的内容再发送";
   const n = selected().length;
   if (!n) return "至少选一个智能体";
-  if (selected().includes("codex") && agents.some(a=>a.key==="codex" && a.text_only)
+  if (agents.some(a=>a.text_only && selected().includes(a.key))
       && (draft.files.length || draft.paths.length || ($("#write").checked && mode!=="debate")))
-    return meetingText("Codex API 直连只支持文本。请移除附件并关闭写入，或切换到本机 Codex。",
-                       "Direct API is text only. Remove attachments and disable writing, or select Local Codex.");
+    return meetingText("API 直连只支持文本。请移除附件并关闭写入，或切换到本机接法。",
+                       "Direct API is text only. Remove attachments and disable writing, or choose a local connection.");
   if (mode === "workflow" && n < 2) return meetingText("工作流至少需要两个成员","Select at least two seats for a workflow.");
   if (["review", "pipeline", "debate"].includes(mode) && n < 2) return "互审、接力和辩论至少要选两个智能体";
   return "";
@@ -2037,46 +2049,147 @@ async function loadSettings(){
   try { settingsData = await apiJson("/api/settings"); } catch(e){ settingsData = null; }
   return settingsData;
 }
-function syncCodexSettings(){
-  const t=meetingText, mode=$("#setCodex").value, direct=mode==="direct";
-  const s=settingsData?.settings || {};
-  const stored=!!s.codex_has_key && $("#codexApiBase").value.trim().replace(/\/+$/,"")===s.codex_api?.base_url;
-  $("#codexDirect").hidden=!direct;
-  $("#codexForget").hidden=!stored;
-  $("#codexApiKey").placeholder=stored?t("留空沿用已保存的密钥","Leave blank to reuse the saved key"):t("输入密钥","Enter API key");
-  $("#codexVaultHint").textContent=t("保存后，密钥将存入此电脑的 Windows 凭据管理器，仅用于此 API 地址。费用由服务商收取。",
-    "Save stores the key in Windows Credential Manager for this API address on this computer. Provider fees apply.");
-  $("#codexModeHint").textContent={
-    auto:t("使用已配置的 API 密钥或本机服务商时，无需打开 Codex 桌面版。其他登录沿用桌面模式。",
-           "A configured API key or local provider works without the Codex desktop app. Other sign-ins use desktop mode."),
-    desktop:t("打开 Codex 桌面版后即可参会，沿用原来的项目和会话。",
-              "Keep the Codex desktop app open to use your existing projects and conversations."),
-    local:t("使用本机 codex.exe 和已有登录或服务商配置。可关闭桌面版，保留文件工具和沙箱。",
-            "Use your local codex.exe with its existing sign-in or provider. Files and sandboxing work with the desktop app closed."),
-    direct:t("无需安装 Codex。仅支持文本，选中此席会向指定服务商发送会议文字和相关历史。请填写基础地址，不含 /responses 或 /chat/completions。",
-             "No Codex installation required. Text only. Selecting this seat sends meeting text and relevant history to the provider. Omit /responses or /chat/completions from the base URL.")
-  }[mode];
-  const row=$('#setModels select[data-k="codex"]')?.closest("label");
-  if (row) row.hidden=direct;
-  const resident=$('#setExtra input[data-k="codex"]')?.closest("label");
-  if (resident) resident.hidden=direct;
+const providerSpec = {
+  claude: {name:"Claude", base:"https://api.anthropic.com", protocols:{messages:"Messages", "messages-key":"Messages (x-api-key)"}},
+  codex: {name:"Codex", base:"https://api.openai.com/v1", protocols:{responses:"Responses", chat:"Chat Completions"}},
+  gemini: {name:"Gemini", base:"https://generativelanguage.googleapis.com/v1beta", protocols:{generate:"generateContent", chat:"Chat Completions"}},
+  deepseek: {name:"DeepSeek", base:"https://api.deepseek.com", protocols:{chat:"Chat Completions"}}
+};
+const providers = Object.keys(providerSpec);
+const modeId = k => "#set" + k[0].toUpperCase() + k.slice(1);
+const field = (k,suffix) => document.getElementById(k+suffix);
+const defaultMode = k => k==="gemini" ? "cli" : "auto";
+
+function createConnections(){
+  const t=meetingText;
+  $("#connections").innerHTML=providers.map(k=>{
+    const {name,base,protocols}=providerSpec[k];
+    const modes = k==="gemini"
+      ? {cli:t("Gemini CLI（Google 登录或 API Key）","Gemini CLI (Google sign-in or API key)"),
+         antigravity:t("Antigravity 本机进程","Antigravity desktop")}
+      : {auto:t("自动识别（推荐）","Auto-detect (recommended)"),
+         desktop:k==="deepseek" ? t("沿用 Harness 桌面账号","Use Harness desktop account") : t(name+" 桌面版",name+" desktop"),
+         local:k==="deepseek" ? t("本机 Harness（环境变量）","Local Harness (environment key)") :
+               t("本机 "+name+"（沿用现有登录）","Local "+name+" (existing sign-in)")};
+    modes.direct=t("API 直连（仅文本）","Direct API (text only)");
+    const choices = map => Object.entries(map).map(([v,label])=>`<option value="${v}">${esc(label)}</option>`).join("");
+    return `<div class="provider-settings ${k}-settings" data-provider="${k}" data-no-i18n>
+      <label class="set"><span>${esc(name)} ${t("接入方式","connection")}</span><select id="${modeId(k).slice(1)}">${choices(modes)}</select></label>
+      <div class="hint" id="${k}ModeHint"></div>
+      <div id="${k}Direct" class="api-details" hidden>
+        <label class="set"><span>${t("接口协议","API protocol")}</span><select id="${k}ApiProtocol">${choices(protocols)}</select></label>
+        <label class="set"><span>${t("API 基础地址","API base URL")}</span><input id="${k}ApiBase" type="url" autocomplete="off" spellcheck="false" maxlength="512" placeholder="${base}"></label>
+        <label class="set"><span>${t("模型 ID","Model ID")}</span><input id="${k}ApiModel" type="text" autocomplete="off" spellcheck="false" maxlength="160"></label>
+        <label class="set"><span>${t("API 密钥","API key")}</span><input id="${k}ApiKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="1280"></label>
+        <label class="local-no-key" id="${k}NoKeyRow" hidden><input id="${k}NoKey" type="checkbox"> ${t("此本机服务无需密钥","This local service requires no key")}</label>
+        <div class="hint" id="${k}VaultHint"></div>
+        <div class="api-actions">
+          <button type="button" class="btn" id="${k}Test">${t("测试连接","Test connection")}</button>
+          <button type="button" class="btn ghost" id="${k}Forget" hidden>${t("移除已保存的密钥","Remove saved key")}</button>
+        </div>
+        <div class="hint api-result" role="status" id="${k}Result"></div>
+      </div>
+    </div>`;
+  }).join("");
+  for (const k of providers) {
+    const clearResult=()=>{field(k,"Result").textContent="";};
+    const reset=()=>{
+      field(k,"ApiKey").value="";
+      field(k,"NoKey").checked=false;
+      clearResult();
+      syncConnection(k);
+    };
+    $(modeId(k)).onchange=reset;
+    field(k,"ApiBase").oninput=reset;
+    field(k,"ApiProtocol").onchange=clearResult;
+    field(k,"ApiModel").oninput=clearResult;
+    field(k,"ApiKey").oninput=clearResult;
+    field(k,"NoKey").onchange=()=>{
+      field(k,"ApiKey").value="";
+      clearResult();
+      syncConnection(k);
+    };
+    field(k,"Test").onclick=()=>probeConnection(k);
+    field(k,"Forget").onclick=()=>forgetKey(k);
+  }
 }
-$("#setCodex").onchange=()=>{ $("#codexApiKey").value="";syncCodexSettings(); };
-$("#codexApiBase").oninput=()=>{ $("#codexApiKey").value="";syncCodexSettings(); };
-$("#settings").addEventListener("close",()=>{$("#codexApiKey").value="";});
-$("#codexForget").onclick=async()=>{
-  if (!await ui.confirm(meetingText("移除此 API 地址在本机保存的密钥？不会注销本机 Codex。",
-                                    "Remove the saved key for this address? Your local Codex sign-in stays intact."))) return;
+function connectionOptions(k){
+  const data={base_url:field(k,"ApiBase").value.trim(),model:field(k,"ApiModel").value.trim(),protocol:field(k,"ApiProtocol").value};
+  if (field(k,"NoKey").checked) data.keyless=true;
+  return data;
+}
+function syncConnection(k){
+  const t=meetingText, mode=$(modeId(k)).value, direct=mode==="direct", s=settingsData.settings;
+  const url=field(k,"ApiBase").value.trim().replace(/\/+$/,"");
+  const local=/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url);
+  field(k,"NoKeyRow").hidden=!local;
+  if (!local) field(k,"NoKey").checked=false;
+  const keyless=field(k,"NoKey").checked;
+  const stored=!!s[k+"_has_key"] && url===s[k+"_api"]?.base_url;
+  field(k,"Direct").hidden=!direct;
+  field(k,"Forget").hidden=!stored || keyless;
+  field(k,"ApiKey").disabled=keyless;
+  field(k,"ApiKey").placeholder=keyless ? t("免密","No key") :
+    stored ? t("留空沿用已保存的密钥","Leave blank to reuse the saved key") : t("输入密钥","Enter API key");
+  field(k,"VaultHint").textContent=keyless ? t("仅连接本机回环地址，不发送已保存的密钥。","Loopback only. Saved keys will not be sent.") :
+    t("密钥存入 Windows 凭据管理器，按服务商和地址区分。测试会发送一条短消息，可能计费。",
+      "Windows Credential Manager saves each key by provider and address. Testing sends a short request and may incur charges.");
+  const hints={
+    auto:k==="deepseek" ? t("可使用 DEEPSEEK_API_KEY，或在下方授权沿用桌面登录。","Use DEEPSEEK_API_KEY or enable your desktop sign-in below.") :
+      k==="claude" ? t("沿用 Claude Code。设置 API 密钥后无需打开桌面版。","Use Claude Code. An API key lets you close the desktop app.") :
+      t("使用已有 API 密钥或自定义服务商时，可关闭 Codex 桌面版。","An API key or custom provider works with the Codex desktop app closed."),
+    desktop:k==="deepseek" ? t("允许 Harness 使用桌面登录。请打开应用并在应用里登录。","Allow Harness to use your desktop account. Open the app and sign in there.") :
+      t("保持桌面应用打开，沿用已有项目和会话。","Keep the app open to use your existing projects and sessions."),
+    local:k==="deepseek" ? t("通过已安装的 Harness 调用 DEEPSEEK_API_KEY，无需窗口。","Use DEEPSEEK_API_KEY with the installed Harness. No window required.") :
+      t("调用本机命令行及已有登录，保留文件工具，无需桌面窗口。","Use the installed CLI, its sign-in and file tools with the desktop app closed."),
+    cli:t("用 Google 账号或 GEMINI_API_KEY 登录本机 CLI。","Use Google sign-in or GEMINI_API_KEY with the local CLI."),
+    antigravity:t("打开 Antigravity 并在应用里完成登录。","Open Antigravity and sign in there."),
+    direct:t("仅支持文本。选中此席后，会议文字和相关历史会发送到下方地址。请填写基础地址，勿附加完整请求路径。","Text only. This seat sends meeting text and relevant history to the address below. Use a base URL without the request path.")
+  };
+  field(k,"ModeHint").textContent=hints[mode] || "";
+  for (const id of [k,...(k==="gemini"?["antigravity"]:[])]) {
+    const hide=direct || s[k+"_backend"]==="direct" || (k==="gemini" && mode!==s.gemini_backend);
+    document.querySelectorAll(`#setModels [data-k="${id}"],#setExtra [data-k="${id}"]`).forEach(x=>x.closest("label").hidden=hide);
+    if (k==="claude") $("#setBash").closest("label").hidden=hide;
+    if (k==="deepseek") $("#setDsLogin").closest("label").hidden=hide || mode!=="auto";
+  }
+}
+async function probeConnection(k){
+  const t=meetingText, result=field(k,"Result"), btn=field(k,"Test");
+  const options=connectionOptions(k), secret=field(k,"ApiKey").value.trim();
+  const revision=settingsData.settings[k+"_revision"] || "";
+  btn.disabled=true;
+  result.className="hint api-result";
+  result.textContent=t("正在发送测试消息…","Sending test message…");
+  const same=()=>JSON.stringify(options)===JSON.stringify(connectionOptions(k)) && secret===field(k,"ApiKey").value.trim()
+    && $(modeId(k)).value==="direct";
+  try {
+    await apiJson("/api/connection/check",{method:"POST",body:JSON.stringify({provider:k,options,secret,revision})});
+    if (!same()) return;
+    result.textContent=t("测试成功，已收到模型回复。点保存后生效。","Model replied. Save to apply these settings.");
+    result.classList.add("ok");
+  } catch(e) {
+    if (!same()) return;
+    result.textContent=window.RT_T?.(e.message) ?? e.message;
+    result.classList.add("bad");
+  } finally { btn.disabled=false; }
+}
+async function forgetKey(k){
+  if (!await ui.confirm(meetingText("移除此地址已保存的密钥？本机工具的登录不受影响。","Remove the saved key for this address? Local sign-ins stay intact."))) return;
   try {
     const s=settingsData.settings;
     const r=await apiJson("/api/settings",{method:"POST",body:JSON.stringify({
-      forget_codex_key:true,codex_api:s.codex_api,codex_revision:s.codex_revision
+      ["forget_"+k+"_key"]:true,[k+"_api"]:s[k+"_api"],[k+"_revision"]:s[k+"_revision"]
     })});
-    settingsData.settings=r.settings; $("#codexApiKey").value="";syncCodexSettings();
+    settingsData.settings=r.settings;
+    field(k,"ApiKey").value="";
+    syncConnection(k);
     await rebuildAgents();
-    $("#setMsg").textContent=meetingText("密钥已移除","Key removed");
-  } catch(e){ $("#setMsg").textContent=e.message; }
-};
+    field(k,"Result").textContent=meetingText("密钥已移除","Key removed");
+  } catch(e){ field(k,"Result").textContent=window.RT_T?.(e.message) ?? e.message; }
+}
+createConnections();
+$("#settings").addEventListener("close",()=>providers.forEach(k=>field(k,"ApiKey").value=""));
 function fillSettings(){
   const d = settingsData, s = d.settings;
   $("#setModels").innerHTML = Object.entries(d.options).map(([k, o]) =>
@@ -2093,13 +2206,17 @@ function fillSettings(){
     .filter(([f]) => !FIXED.has(f))
     .map(([f, label]) => `<label class="set"><span></span><span><input type="checkbox" class="set-extra" data-k="${esc(k)}" data-f="${esc(f)}" ${s.agents[k]?.[f] ? "checked" : ""}> ${esc(label)}</span></label>`)).join("");
   $("#setMode").value = s.default_mode;
-  $("#setGemini").value = s.gemini_backend || "antigravity";
-  $("#setCodex").value=s.codex_backend || "auto";
-  $("#codexApiBase").value=s.codex_api?.base_url || "https://api.openai.com/v1";
-  $("#codexApiModel").value=s.codex_api?.model || "";
-  $("#codexApiProtocol").value=s.codex_api?.protocol || "responses";
-  $("#codexApiKey").value="";
-  syncCodexSettings();
+  for (const k of providers) {
+    const config=s[k+"_api"] || {};
+    $(modeId(k)).value=s[k+"_backend"] || defaultMode(k);
+    field(k,"ApiBase").value=config.base_url || providerSpec[k].base;
+    field(k,"ApiModel").value=config.model || "";
+    field(k,"ApiProtocol").value=config.protocol || Object.keys(providerSpec[k].protocols)[0];
+    field(k,"ApiKey").value="";
+    field(k,"NoKey").checked=!!config.keyless;
+    field(k,"Result").textContent="";
+    syncConnection(k);
+  }
   $("#setTimeout").value = s.timeout;
   $("#setBrowser").value = s.browser;
   const win = $("#setBrowser").querySelector('option[value="window"]');
@@ -2184,22 +2301,28 @@ $("#setSave").onclick = async () => {
     if (cb.checked !== !!before.agents[cb.dataset.k]?.[cb.dataset.f])
       agentsBody[cb.dataset.k] = Object.assign(agentsBody[cb.dataset.k] || {}, {[cb.dataset.f]: cb.checked});
   });
-  const all = {default_mode: $("#setMode").value, gemini_backend: $("#setGemini").value, timeout: $("#setTimeout").valueAsNumber, port: +$("#setPort").value,
+  const all = {default_mode: $("#setMode").value, timeout: $("#setTimeout").valueAsNumber, port: +$("#setPort").value,
                browser: $("#setBrowser").value, auto_exit: $("#setAutoExit").checked};
   const body = Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== before[k]));
-  const connection=$("#setCodex").value;
-  if (connection!==(before.codex_backend || "auto")) body.codex_backend=connection;
-  if (connection==="direct") {
-    const config={base_url:$("#codexApiBase").value.trim(),protocol:$("#codexApiProtocol").value,model:$("#codexApiModel").value.trim()};
-    if (body.codex_backend || Object.keys(config).some(k=>config[k]!==before.codex_api?.[k])) body.codex_api=config;
-    if ($("#codexApiKey").value.trim()) {
-      body.codex_key=$("#codexApiKey").value.trim();
-      body.codex_api=config;
+  const changedConnections=[];
+  for (const k of providers) {
+    const connection=$(modeId(k)).value, previous=before[k+"_backend"] || defaultMode(k);
+    if (connection!==previous) body[k+"_backend"]=connection;
+    if (connection==="direct") {
+      const config=connectionOptions(k), saved=before[k+"_api"] || {}, secret=field(k,"ApiKey").value.trim();
+      if (connection!==previous || secret || ["base_url","model","protocol","keyless"].some(f=>config[f]!==saved[f]))
+        body[k+"_api"]=config;
+      if (secret) body[k+"_key"]=secret;
     }
-    delete agentsBody.codex;
+    if (connection==="direct" || previous==="direct" || (k==="gemini" && connection!==previous)) {
+      delete agentsBody[k];
+      if (k==="gemini") delete agentsBody.antigravity;
+    }
+    if (body[k+"_backend"] || body[k+"_api"] || body[k+"_key"]) {
+      changedConnections.push(k);
+      body[k+"_revision"]=before[k+"_revision"] || "";
+    }
   }
-  const connectionChanged=!!(body.codex_backend||body.codex_api||body.codex_key);
-  if (connectionChanged) body.codex_revision=before.codex_revision || "";
   if (Object.keys(agentsBody).length) body.agents = agentsBody;
   $("#setSave").disabled = true;
   try {
@@ -2207,10 +2330,11 @@ $("#setSave").onclick = async () => {
     settingsData.settings = r.settings;
     // 改了默认模型：清掉本页记住的选择，按新的默认显示
     const changed = Object.keys(r.settings.agents).filter(k => r.settings.agents[k].model !== before.agents[k]?.model);
-    if (connectionChanged){
-      changed.push("codex");
-      $("#codexApiKey").value="";
+    if (changedConnections.length){
+      changed.push(...changedConnections);
+      for (const k of providers) field(k,"ApiKey").value="";
       if (await loadSettings()) fillSettings();
+      loadAccounts();
     }
     if (changed.length) {
       try { const saved = JSON.parse(localStorage.getItem("models") || "{}"); changed.forEach(k => delete saved[k]);

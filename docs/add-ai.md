@@ -2,7 +2,7 @@
 
 Roundtable includes Claude Code, Codex, Gemini and DeepSeek. To add a **fifth seat** for another tool, place a plugin in the `plugins` folder and restart Roundtable. A JSON file works for a command-line tool that can answer one prompt and exit. Use a Python plugin for other integrations.
 
-To change how **the existing Codex seat** connects, use **Settings → Models & permissions → Codex connection**. Auto-detect, Codex desktop, Local Codex and Direct API all use the same seat. Direct API accepts text only. It needs no plugin or local Codex installation.
+To change an existing provider, use **Settings → Models & permissions**. All four built-in seats can use their local tools or a direct text API. Direct API does not need a plugin. Switching connection types keeps the seat count unchanged.
 
 ## Try a fifth seat without an account
 
