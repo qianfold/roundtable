@@ -14,6 +14,8 @@
   const D = {
     "接入方式无效": "Invalid connection mode",
     "接入设置已更改，请刷新页面后重新选择。": "Connection settings changed. Refresh and select the seat again.",
+    "请为每个来源填写不同的名称和有效的模型 ID。": "Use a unique source name and valid model IDs.",
+    "请在 Harness 中检查所选服务商的凭据和模型权限。": "Check this provider's credentials and model permissions in Harness.",
     "有成员仍在工作，请等本轮结束再切换接法。": "Wait for the current turn to finish before changing connections.",
     "免密仅适用于本机回环地址。": "Keyless access requires a loopback address.",
     "免密连接不能提交密钥。": "Do not supply a key for a keyless connection.",

@@ -31,6 +31,7 @@ host/build.ps1
 install.ps1
 install_shortcut.ps1
 make_icon.py
+model_routes.py
 orchestrator.py
 panel.py
 provider_api.py
@@ -94,6 +95,7 @@ tests/test_native_host.py
 tests/test_orchestrator.py
 tests/test_prepare_source.py
 tests/test_provider_connections.py
+tests/test_model_routes.py
 tests/test_review_regressions.py
 tests/test_review_retry.py
 tests/test_server.py

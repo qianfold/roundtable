@@ -1184,7 +1184,8 @@ class Agent:
                         if fresh_prompt is not None and expected_session_id and store.get(key) != expected_session_id:
                             task = fresh_prompt
                         out = self._ask(task, workspace, write, timeout, handle, model, key)
-                        AUTH.clear(self.key)   # 能正常回答，说明登录没问题
+                        if not getattr(self, "source", ""):
+                            AUTH.clear(self.key)
                         if stats is not None and "_session_id" not in stats:
                             session_id = store.get(key)
                             if session_id:
@@ -1198,6 +1199,10 @@ class Agent:
                             _set_state("starting", "第一次没启动起来，2 秒后自动重试一次")
                             time.sleep(2)
                             continue
+                        if getattr(self, "source", "") and self.source != "native":
+                            if self.source.startswith("dsh-") and _AUTH_PATTERNS["deepseek"].search(str(e)):
+                                raise AgentError("请在 Harness 中检查所选服务商的凭据和模型权限。") from None
+                            raise
                         nicer = explain_error(self.key, str(e))
                         if nicer is None:
                             raise
@@ -1626,6 +1631,7 @@ class CodexAgent(Agent):
     SCOPED_FILE_WRITES = True
     short = "Codex"
     SETTINGS = {"persistent_app_server": "常驻 Codex 服务：复用同一个 Codex 后台进程，省掉每次提问 1–3 秒的启动时间（实验性，出问题关掉即可）"}
+    provider_override = ""
     _usage_lock = threading.Lock()  # 额度查询：并发请求只启动一个 app-server
     PROJECT_FOLDER, PROJECT_NAME = "圆桌codex", "圆桌-codex"
     LEGACY_PROJECT_FOLDER, LEGACY_PROJECT_NAME = "三方会谈codex", "三方会谈-codex"
@@ -1969,7 +1975,11 @@ class CodexAgent(Agent):
         sid = None
         # 可选：复用常驻的 app-server（省掉每轮 1–3 秒冷启动）。常驻的那个正被别的任务占着时，照旧临时起一个
         resident = _ResidentCodex.acquire(exe, cwd, handle) if self.cfg.get("persistent_app_server") and not _worktree() else None
-        rpc = resident.rpc if resident else _JsonRpc([exe, "app-server"], cwd, handle)
+        command = [exe, "app-server"]
+        if self.provider_override:
+            common["modelProvider"] = self.provider_override
+            command += ["-c", "model_provider=" + json.dumps(self.provider_override)]
+        rpc = resident.rpc if resident else _JsonRpc(command, cwd, handle)
         ok = False
         try:
             if not resident:
@@ -2159,6 +2169,8 @@ class CodexAgent(Agent):
             base, _, effort = model.partition("@")  # Agent.ask 里已用 check_model 校验过字符
             cwd = self.execution_dir(workspace)
             common = ["--skip-git-repo-check", "--json", "-o", last, "-m", base]
+            if self.provider_override:
+                common += ["-c", "model_provider=" + json.dumps(self.provider_override)]
             if effort:
                 common += ["-c", f'model_reasoning_effort="{effort}"']
             # 可写根：会话挂在自己的项目文件夹时加上共享工作区；允许改文件时再加用户指定的目录（与 app-server 一致）
@@ -3447,11 +3459,14 @@ class DeepSeekAgent(Agent):
         return ("已打开 DeepSeek Harness。圆桌调用它的命令行时，需要环境变量 DEEPSEEK_API_KEY，"
                 "或在 ⚙ 设置里勾选“沿用 DeepSeek Harness 桌面版的登录”。设置好后点“我已登录”。")
 
+    def _model_lines(self, model, effort):
+        provider = self.cfg.get("provider") or ("deepseek-account" if self.uses_desktop_account() else "deepseek-official")
+        return ["- id: agent-default-model", "  config:", f"    provider: {provider}", f"    model: {model}"]
+
     def _patch_file(self, model, effort=None, *, answer_timeout=None, readonly_roots=None):
         """生成本次启动的模型、登录及工具权限补丁。调用方在进程退出后删除。"""
         # 沿用桌面版登录时走账号通道（deepseek-account，和桌面版一样按账号余额计费）；否则走 API Key 通道
-        provider = self.cfg.get("provider") or ("deepseek-account" if self.uses_desktop_account() else "deepseek-official")
-        lines = ["- id: agent-default-model", "  config:", f"    provider: {provider}", f"    model: {model}"]
+        lines = self._model_lines(model, effort)
         if effort:
             lines.append(f"    reasoningEffort: {effort}")
         if self.uses_desktop_account():
@@ -3491,12 +3506,14 @@ class DeepSeekAgent(Agent):
         model = self.normalize(model) or self.default_model()
         check_model(model)
         mbase, _, effort = model.partition("@")
-        if effort and effort not in self.LEVELS:
+        if effort and effort not in self.LEVELS and model not in self.models():
             raise AgentError(f"DeepSeek 没有这个思考强度：{effort}")
         cwd = self.execution_dir(workspace)
         patch = self._patch_file(mbase, effort or None, answer_timeout=timeout,
                                  readonly_roots=None if write else _read_roots(workspace, cwd))
         env = dict(os.environ if write else _readonly_env("deepseek"), ELECTRON_RUN_AS_NODE="1")
+        if self.cfg.get("dsh_home"):
+            env["DSH_HOME"] = str(self.cfg["dsh_home"])
         try:
             base = [electron, "--expose-internals", cli, "--profile", "headless", "--patch", patch, "--json",
                     "--permission-mode", "workspace-write" if write else "read-only", "--approval-policy", "never"]
@@ -4358,6 +4375,7 @@ class DirectApiAgent(Agent):
     TEXT_ONLY = True
     backend = "direct"
     MODEL_FIELD = "api_model"
+    profile_id = ""
 
     def __init__(self, adapter, cfg, options):
         super().__init__(cfg)
@@ -4376,7 +4394,7 @@ class DirectApiAgent(Agent):
         return "keyless" if self.options.get("keyless") else "direct"
 
     def session_key(self, model):
-        return self.key + "|direct|" + model
+        return self.key + "|direct|" + (self.profile_id + "|" if self.profile_id else "") + model
 
     def find(self):
         return "API"
@@ -4392,6 +4410,8 @@ class DirectApiAgent(Agent):
         if self.error:
             return ""
         try:
+            if self.profile_id:
+                return provider_api.get_key(ROOT, self.options["base_url"], self.key, self.profile_id)
             return provider_api.get_key(ROOT, self.options["base_url"], self.key)
         except (ValueError, ImportError):
             return ""

@@ -60,7 +60,7 @@ If Gemini reports an exhausted quota through Antigravity, its card shows the est
 | Claude Code | Use Claude Code, an existing API sign-in or the Messages API. |
 | Codex | Keep your desktop setup, use your local Codex sign-in with the app closed, or configure a direct text API. See below. |
 | Gemini | The default connection uses the official Gemini CLI. Sign in with Google when prompted. You can also select Antigravity in settings and keep its desktop app open. |
-| DeepSeek | Use DeepSeek Harness, DSH NEXT or the Chat Completions API. |
+| DeepSeek | Use DeepSeek Harness, DSH NEXT or a compatible API. |
 
 Roundtable detects the agents you already have. You can add others later from **Accounts & install**. Select a model, reasoning level, and optional role for each participant. Reuse a combination of agents, roles, and permissions by saving it as a workflow template.
 
@@ -75,13 +75,25 @@ Open **Settings → Accounts & install** for a provider's sign-in flow. Complete
 | Gemini | Sign in with Google in Gemini CLI, reuse its `GEMINI_API_KEY` or select the running Antigravity desktop app. Antigravity manages its own login and local service port. | generateContent at `https://generativelanguage.googleapis.com/v1beta`. Enter a bare model ID, without `models/`. For Chat Completions, use the provider's compatible base URL. |
 | DeepSeek | Select **Use Harness desktop account** to authorize your signed-in Harness or DSH NEXT app. Local Harness uses `DEEPSEEK_API_KEY` and the installed tool without a window. Auto-detect respects the existing desktop permission. | Chat Completions at `https://api.deepseek.com`. |
 
+#### Switch providers from the model picker
+
+Click a model name on the participant bar. The check mark shows the current model under its source. Choose a different group to change just that seat for the next turn. The current turn keeps its original source. You can keep your signed-in client and multiple APIs at the same time.
+
+1. In **Settings → Models & permissions** choose **Add API source** under Claude, Codex, Gemini or DeepSeek. You can also use **Manage model sources** in the picker.
+2. Enter a unique name, protocol, base URL and one or more model IDs, one per line. Enter a key you have permission to use. All seats support compatible Chat Completions and Responses endpoints in addition to the provider-specific options. Match the protocol to your gateway.
+3. Select a model to test, then save. The test sends a short request that may be billed. Click the model name to switch back and forth. When two sources offer the same ID, check the source badge before sending. The selected service receives meeting text and relevant history.
+
+**Native sources.** DeepSeek reads the Harness headless model list. A gateway alias can display a short name and send a different full model ID. Desktop-only entries are disabled until available in headless. Authorize the desktop account separately. Codex can also list provider/model pairs declared in local `[profiles]` in `config.toml`. It uses just the selected model, provider and reasoning level. It keeps Roundtable’s tool permissions. Claude Code and Gemini CLI use their current local sign-in. Add additional endpoints with **Add API source**. Antigravity uses the Gemini source list.
+
+Native credentials stay with each client. Named API keys are isolated by source, even at the same URL. Removing a source and saving removes its dedicated key. A changed address requires a new key. After removing a source or replacing its key, reselect it before sending or start a new turn. Direct APIs are text only. Restored templates leave external API seats unchecked for review.
+
 **Use a service or a local port.** Pick **Direct API**, its protocol and a model ID your provider enables. Use a base URL such as `http://127.0.0.1:8080/v1` for a compatible local gateway. Keep the path prefix it requires. Roundtable appends the operation path. Use HTTPS for remote services. On loopback only, you can explicitly select **This local service requires no key**. It sends no saved key. Leave Roundtable's own port unchanged.
 
 1. Enter the key in the password field. **Test connection** sends a fixed short text request using the current form. It does not save settings or send meeting content. A test may incur a charge.
 2. **Save**, then explicitly select the API seat in the participant list. Starting a meeting sends text and relevant conversation history to each selected provider, including any quoted material.
 3. Direct API is text only. Remove attachments, selected paths and edit permissions for the meeting. Use the local tool for file access, its sandbox or a native project. Restore the previous connection to resume paused work.
 
-Windows Credential Manager stores each key separately by Windows user, installation folder, provider and base URL. Settings and meeting records do not contain the key. Leave the field blank to reuse an existing key for that address. **Remove saved key** affects only the active API entry. Moving the installation requires entering keys again. Changing addresses or uninstalling leaves earlier `Roundtable/<provider>/…` credentials in Windows. Verify the address in **Windows Credentials** before removing obsolete entries. API usage and costs are managed by the service provider.
+Windows Credential Manager stores each key separately by Windows user, installation folder, provider and base URL. Settings and meeting records do not contain the key. Leave the field blank to reuse an existing key for that address. **Remove saved key** affects only the active API entry. Moving the installation requires entering keys again. Changing the primary direct address or uninstalling leaves earlier `Roundtable/<provider>/…` credentials in Windows. Verify the address in **Windows Credentials** before removing obsolete entries. API usage and costs are managed by the service provider.
 
 For another independent participant, follow the [fifth-seat plugin guide](docs/add-ai.md).
 
@@ -101,7 +113,7 @@ If you are **setting up API key sign-in for the first time** and your PowerShell
 
 ## Source and contributions
 
-The Python server in `server.py` serves the interface in `static/`. The conversation workflows are in `orchestrator.py`, and `agents.py` connects them to each provider. `provider_api.py` manages direct text API requests and Windows credentials. The Windows desktop host and the installer are built from the C# sources in `host/`.
+The Python server in `server.py` serves the interface in `static/`. The conversation workflows are in `orchestrator.py`, and `agents.py` connects them to each provider. `model_routes.py` resolves per-seat sources and reads native model lists. `provider_api.py` manages direct text API requests and Windows credentials. The Windows desktop host and the installer are built from the C# sources in `host/`.
 
 For development, use a Windows machine with Python 3.10 or later. The isolated test runner uses temporary data and simulated agents. [Development and test instructions (中文)](CONTRIBUTING.md) · [Plugin examples](docs/plugin-examples/) · [Full reference (中文)](README.zh-CN.md)
 

@@ -10,10 +10,10 @@ import sys
 from urllib.parse import urlsplit
 
 PROVIDERS = {
-    "claude": ("Claude", "https://api.anthropic.com", ("messages", "messages-key")),
+    "claude": ("Claude", "https://api.anthropic.com", ("messages", "messages-key", "chat", "responses")),
     "codex": ("Codex", "https://api.openai.com/v1", ("responses", "chat")),
-    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta", ("generate", "chat")),
-    "deepseek": ("DeepSeek", "https://api.deepseek.com", ("chat",)),
+    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta", ("generate", "chat", "responses")),
+    "deepseek": ("DeepSeek", "https://api.deepseek.com", ("chat", "responses")),
 }
 MODES = ("auto", "desktop", "local", "direct")
 TEXT_ONLY = "API 直连只支持文本。请移除附件并关闭写入，或切换到本机接法。"
@@ -68,15 +68,17 @@ def validate_settings(value, provider="codex"):
     return data
 
 
-def _target(root, base_url, provider="codex"):
+def _target(root, base_url, provider="codex", profile=""):
     identity = os.path.normcase(os.path.realpath(root)) + "\n" + base_url
+    if profile:
+        identity += "\n" + profile
     return "Roundtable/" + PROVIDERS[provider][0] + "/" + hashlib.sha256(identity.encode("utf8")).hexdigest()
 
 
-def get_key(root, base_url, provider="codex"):
+def get_key(root, base_url, provider="codex", profile=""):
     import win32cred
     try:
-        row = win32cred.CredRead(_target(root, base_url, provider), win32cred.CRED_TYPE_GENERIC)
+        row = win32cred.CredRead(_target(root, base_url, provider, profile), win32cred.CRED_TYPE_GENERIC)
         if row.get("UserName") != base_url:
             return ""
         # CredWrite takes Unicode and CredRead returns UTF-16LE bytes on Windows.
@@ -91,9 +93,9 @@ def get_key(root, base_url, provider="codex"):
         raise ValueError(VAULT_ERROR) from None
 
 
-def set_key(root, base_url, secret, provider="codex"):
+def set_key(root, base_url, secret, provider="codex", profile=""):
     import win32cred
-    target = _target(root, base_url, provider)
+    target = _target(root, base_url, provider, profile)
     try:
         if secret:
             win32cred.CredWrite({"TargetName": target, "Type": win32cred.CRED_TYPE_GENERIC,

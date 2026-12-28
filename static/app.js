@@ -316,20 +316,138 @@ const labels = {system: "系统", user: "你", claude: "Claude Code", codex: "Ch
 const SHORT = {claude: "Claude", codex: "Codex", antigravity: "Gemini", deepseek: "DeepSeek"};
 const loginRuns = new Map();   // 登录：家 -> 这一次登录的编号（再点一次就换新编号，旧的等待自动停）
 
+
+let agentCatalog = [];
+function rememberedSources(){
+  try { return JSON.parse(localStorage.getItem("modelSources") || "{}") || {}; } catch(e) {return {};}
+}
+function sourceName(key,g){
+  if (g.name) return g.name;
+  const t=meetingText, name=providerSpec[key==="antigravity"?"gemini":key]?.name || key;
+  if (g.text_only) return name+" · "+t("API 直连","Direct API");
+  if (key==="antigravity") return "Antigravity";
+  if (g.connection==="api_key") return name+" · "+t("本机 API 密钥","Local API key");
+  if (g.connection==="provider") return name+" · "+t("本机服务商","Local provider");
+  if (key==="deepseek" && g.needs_consent) return t("DeepSeek 账号","DeepSeek account");
+  return name+t(" 账号"," account");
+}
+function activeAgent(main, saved){
+  if (!main.sources?.length) return {...main,stale:!!saved?.source};
+  const preferred=main.sources.find(g=>g.source===(saved?.source || ""));
+  const group=preferred || main.sources.find(g=>!g.source) || main.sources[0];
+  const stale=!!saved?.source && (!preferred || group.revision!==saved.revision);
+  return {...main, families:[], text_only:false, ...group, connection_id:group.revision || "",
+          groupName:sourceName(main.key,group),stale,short:providerSpec[main.key==="antigravity"?"gemini":main.key]?.name || main.short};
+}
+function familyChoices(g){
+  const rows=(g.families || []).map(f=>({...f}));
+  const known=new Set(rows.flatMap(f=>f.levels.length ? f.levels.map(l=>f.base+(f.sep||"-")+l) : [f.base]));
+  return rows.concat(g.models.filter(m=>!known.has(m)).map(base=>({base,label:base,levels:[]})));
+}
+function sourceMenu(a,cur){
+  const t=meetingText;
+  if (!a.sources) return "";
+  return `<div class="source-list" data-no-i18n>${a.sources.map(g=>{
+    const ready=g.available && (g.running || g.needs_consent);
+    const note=g.desktop_only ? t("仅桌面配置，需在 Harness 同步到 headless","Desktop only. Sync to headless in Harness.") :
+      !ready ? (window.RT_T?.(g.available?g.running_note:g.note) || t("暂不可用","Unavailable")) : "";
+    const kind=g.needs_consent?t("点击授权","Allow access") : g.text_only?t("仅文本","Text only") :
+      g.source.startsWith("dsh-")?"Harness":g.source.startsWith("codex-")?"Codex CLI":"";
+    return `<section class="source-group">
+      <h5><span>${esc(sourceName(a.key,g))}</span><small>${esc(kind)}</small></h5>
+      ${familyChoices(g).map((f,i)=>{
+        const isCurrent=g.source===a.source && (cur===f.base || f.levels.some(l=>cur===f.base+(f.sep||"-")+l));
+        return `<button class="source-choice" data-k="${esc(a.key)}" data-source="${esc(g.source)}" data-index="${i}"
+          type="button" aria-pressed="${!!isCurrent}" title="${esc(f.model_id || f.label)}" ${ready?"":"disabled"}>
+          <span>${esc(f.label)}</span>${isCurrent?'<span aria-hidden="true">✓</span>':""}</button>`;
+      }).join("")}
+      ${note?`<div class="hint">${esc(note)}</div>`:""}
+    </section>`;
+  }).join("")}</div>`;
+}
+function rememberSource(k,group,model){
+  const choices=rememberedSources();
+  choices[k]={source:group.source,revision:group.revision};
+  const saved=JSON.parse(localStorage.getItem("models")||"{}")||{};
+  saved[k]=model;
+  localStorage.setItem("models",JSON.stringify(saved));
+  localStorage.setItem("modelSources",JSON.stringify(choices));
+}
+function selectedSources(targets){
+  return Object.fromEntries(agents.filter(a=>a.source && targets.includes(a.key)).map(a=>[a.key,a.source]));
+}
+async function chooseSource(btn){
+  const key=btn.dataset.k, previous=agents.find(a=>a.key===key);
+  let group=previous.sources.find(g=>g.source===btn.dataset.source);
+  if (!group?.available || (!group.running && !group.needs_consent)) return;
+  if (group.needs_consent) {
+    if (!await ui.confirm(meetingText("允许圆桌调用 Harness 桌面账号，并把它设为 DeepSeek 默认接法？其他来源会保留。请在 Harness 中完成登录。",
+      "Allow Roundtable to use your Harness desktop account as the DeepSeek default? Other sources stay available. Sign in inside Harness."))) return;
+    try {
+      const primary=agentCatalog.find(a=>a.key===key);
+      await apiJson("/api/settings",{method:"POST",body:JSON.stringify({deepseek_backend:"desktop",deepseek_revision:primary.connection_id||""})});
+      const fresh=await apiJson("/api/agents");
+      agentCatalog=fresh.agents;
+      const active=agentCatalog.find(a=>a.key===key);
+      group=active?.sources?.find(g=>!g.source) || {...active,source:"",revision:""};
+      if (!group.running) ui.toast(meetingText("请打开 Harness 并完成登录。","Open Harness and sign in."),"info");
+    } catch(e){ui.toast(window.RT_T?.(e.message)||e.message,"error");return;}
+  }
+  const f=familyChoices(group)[+btn.dataset.index];
+  if (!f) return;
+  const current=models()[key];
+  const lv=f.levels.length ? (f.levels.find(l=>previous.source===group.source && current===f.base+(f.sep||"-")+l)
+      || f.default || f.levels[0]) : "";
+  const next=lv ? f.base+(f.sep||"-")+lv : f.base;
+  const checked=new Set(selected()), lead=$("#lead").value;
+  try {rememberSource(key,group,next);}
+  catch(e) {ui.toast(meetingText("保存模型选择失败","Could not save model selection"),"error");return;}
+  await loadAgents({agents:agentCatalog,workspace:WS});
+  document.querySelectorAll("#targets input[type=checkbox]").forEach(cb=>{
+    cb.checked=!cb.disabled && checked.has(cb.value);
+  });
+  syncLead();
+  if (selected().includes(lead)) $("#lead").value=lead;
+  const seat=agents.find(a=>a.key===key);
+  const pop=document.querySelector(`.popover[data-k="${key}"]`);
+  if (pop && f.levels.length) showModelPop(pop);
+  else document.querySelector(`.ag-model[data-k="${key}"]`)?.focus();
+  if (seat?.text_only && previous.source!==seat.source) {
+    ui.toast(meetingText("已切换到 ","Switched to ")+seat.groupName+meetingText("。发送时会带上相关对话历史，仅支持文字。",". Sends relevant history. Text only."),"info");
+  }
+}
+function showModelPop(p){
+  p.hidden=false;
+  p.style.removeProperty("transform");
+  if (!p.querySelector(".source-list")) return;
+  const rect=p.getBoundingClientRect();
+  const shift=Math.max(8-rect.left,Math.min(0,innerWidth-rect.right-8));
+  const down=Math.max(0,8-rect.top);
+  p.style.transform=`translate(${shift}px, ${down}px)`;
+  const list=p.querySelector(".source-list"),active=list.querySelector('[aria-pressed="true"]');
+  if(active) list.scrollTop=Math.max(0,active.offsetTop-list.clientHeight/2);
+}
+
 async function loadAgents(data){
   const r = data || await (await api("/api/agents")).json();
-  agents = r.agents; WS = r.workspace || WS;
+  agentCatalog=r.agents;
+  const recalled=rememberedSources();
+  agents = agentCatalog.map(a=>activeAgent(a,recalled[a.key])); WS = r.workspace || WS;
+  const changedSeats=agents.filter(a=>a.stale).map(a=>a.short||a.label);
+  if (changedSeats.length) ui.toast(changedSeats.join(", ")+meetingText(" 的模型来源已变化，请重新选择并勾选。"," model sources changed. Select the model and seat again."),"info");
   $("#ws").textContent = (WS.split(/[\\/]/).filter(Boolean).pop() || WS);
   $("#wsBtn").title = "工作区：" + WS + "（点击查看文件）";
   agents.forEach(a => { colors[a.key] = a.color; labels[a.key] = a.label; if (a.short) SHORT[a.key] = a.short; });
   // 可用 = 找得到命令 + 对应桌面应用在后台开着；不满足就整行变灰，打开应用后几秒内自动恢复
-  agents.forEach(a => { a.ok = a.available && a.running; a.why = !a.available ? a.note : a.running_note; });
+  agents.forEach(a => { a.ok = a.available && a.running && !a.needs_consent; a.why = a.needs_consent ?
+      meetingText("选择官方模型以授权桌面登录，或选择其他来源。","Select an official model to allow desktop sign-in, or choose another source.") :
+      !a.available ? a.note : a.running_note; });
   // 四家统一的规则：
   //   找不到程序 / 桌面应用没开 → 灰色（参会条不能勾），不提示登录（登录状态等打开后再看）
   //   开着但登录失效 → 红点 +“需要登录”+【登录】按钮，并弹一次提示
   //   开着且登录正常 → 彩色
   // 右上角状态条只列检测到装了的；没装的不占位置（在 设置 → 账号与安装 里安装，或按“接入新 AI”加插件）
-  const shown = agents.filter(a => a.available);
+  const shown = agents.filter(a => a.available || a.sources?.some(g=>g.available));
   $("#pills").innerHTML = shown.length ? shown.map(a => {
     const bad = a.ok && a.auth && a.auth.bad;
     const title = bad ? a.auth.msg : a.label + "：" + (a.ok ? (a.path || a.note || "可用") : a.why);
@@ -364,13 +482,15 @@ async function loadAgents(data){
       pick = `<select class="model" data-k="${a.key}" ${dis}>${a.models.map(m => `<option ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>`;
     }
     return `<span class="agent agent-chip ${a.ok ? "" : "off"}" data-k="${a.key}" title="${esc(a.ok ? a.note : a.why)}">
-      <label class="ag-check"><input type="checkbox" value="${esc(a.key)}" ${a.ok ? (a.text_only ? "" : "checked") : "disabled"}><span class="dot" style="background:${a.ok ? a.color : "#bbb"}"></span>${esc(SHORT[a.key] || a.label)}</label>
+      <label class="ag-check"><input type="checkbox" value="${esc(a.key)}" ${a.ok ? (a.text_only || a.stale || (a.source && a.source!=="native") ? "" : "checked") : "disabled"}><span class="dot" style="background:${a.ok ? a.color : "#bbb"}"></span>${esc(SHORT[a.key] || a.label)}</label>
       <button type="button" class="ag-model" data-k="${a.key}" title="选模型、看会话和用量"></button>
       <span class="alert-dot" data-k="${a.key}"></span>
       <div class="popover" data-k="${a.key}" hidden>
         <h4>${esc(a.label)}</h4>
         ${a.project_name ? `<div class="pop-row"><span>项目 / Project</span> <span data-no-i18n>${esc(a.project_name)}</span></div>` : ""}
-        <div class="pop-row">${pick}</div>
+        ${sourceMenu(a,cur)}
+        <div class="pop-row ${a.sources?'group-effort':''}">${pick}</div>
+        ${providerSpec[a.key==="antigravity"?"gemini":a.key] ? `<button type="button" data-no-i18n class="manage-sources" data-k="${esc(a.key)}">＋ ${meetingText("管理模型来源","Manage model sources")}</button>` : ""}
         <div class="pop-row"><label class="mini">角色<select class="role" data-k="${esc(a.key)}" ${dis}>${roleOptions(roles[a.key])}</select></label></div>
         <span class="hint sess" data-k="${a.key}">${a.ok ? "" : esc(a.why)}</span>
         <span class="meter" data-k="${a.key}"></span>
@@ -407,12 +527,13 @@ function chipLabels(){
     if (name && text.toLowerCase().startsWith(name.toLowerCase() + " ") && text.length > name.length + 1)
       text = text.slice(name.length + 1);
     // 放不下时只把模型名缩成省略号，强度和 ▾ 始终看得见
-    btn.innerHTML = `<span class="m">${esc(text || "—")}</span><span class="e">${effort ? " · " + esc(effort) : ""} ▾</span>`;
-    btn.title = `${a.label}：${text || "—"}${effort ? " · " + effort : ""}（点击选模型、看会话和用量）`;
+    const badge=(a.source && a.source!=="native") || (a.groupName && a.connection==="provider") ? `<span data-no-i18n class="source-badge">${esc(a.groupName)}</span>` : "";
+    btn.innerHTML = `${badge}<span class="m" data-no-i18n>${esc(text || "—")}</span><span class="e">${effort ? " · " + esc(effort) : ""} ▾</span>`;
+    btn.title = `${a.groupName || a.label}：${text || "—"}${effort ? " · " + effort : ""}（点击选模型、看会话和用量）`;
   });
 }
 // ---------- 各家应用是否开着：定时和切回窗口时重新检查，变了就原地更新（不用刷新页面）----------
-const agentSig = list => list.map(a => [a.key, a.available, a.running, a.backend, a.connection, a.connection_id, a.default_model, a.available ? a.running_note : a.note, !!(a.auth && a.auth.bad)].join(":")).join("|");
+const agentSig = list => list.map(a => [a.key, a.available, a.running, a.backend, a.connection, a.connection_id, a.default_model, JSON.stringify(a.sources), a.available ? a.running_note : a.note, !!(a.auth && a.auth.bad)].join(":")).join("|");
 // ---------- 登录：右上角“需要登录”→【登录】按钮 ----------
 const authWarned = new Set(), loginWaiting = new Set();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -551,7 +672,7 @@ async function refreshAgentStatus(force){
   statusBusy = true;
   try {
     const r = await apiJson("/api/agents");
-    if (force || agentSig(r.agents) !== agentSig(agents)) await rebuildAgents(r);
+    if (force || agentSig(r.agents) !== agentSig(agentCatalog)) await rebuildAgents(r);
   } catch (e) {
     // 服务暂时连不上：下次再试
   } finally { statusBusy = false; }
@@ -565,7 +686,8 @@ async function rebuildAgents(data){
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => {
     if (cb.disabled) return;
     const seat=agents.find(a=>a.key===cb.value);
-    cb.checked = seat?.text_only
+    if (seat?.stale) { cb.checked=false; return; }
+    cb.checked = seat?.text_only || seat?.source
       ? had.has(cb.value) && checked.has(cb.value) && oldConnections.get(cb.value)===seat.connection_id
       : had.has(cb.value) ? checked.has(cb.value) : true;
   });
@@ -608,7 +730,12 @@ function loadSessions(){
     const ag = agents.find(x => x.key === el.dataset.k);
     if (ag && !ag.ok) return;  // 灰掉的智能体保留“没打开”的提示
     // Claude/Codex 的会话只按模型区分（“模型@强度”里 @ 后面不算）
-    const name = sess[`${el.dataset.k}|${(m[el.dataset.k] || "").split("@")[0]}`];
+    if (ag?.text_only) {
+      el.textContent=meetingText("仅文字，发送时会包含相关对话历史。","Text only. Relevant conversation history is included.");
+      return;
+    }
+    const scope=/^(dsh|codex)-/.test(ag?.source)?"|"+ag.connection_id:"";
+    const name = sess[`${el.dataset.k}|${(m[el.dataset.k] || "").split("@")[0]}${scope}`];
     el.textContent = name ? `会话：${name}` : (cur ? "这个对话里还没用过这个模型，发送时新建会话" : "新对话，发送时新建会话");
     if (ag && ag.pending_projects) {
       el.append(`。有 ${ag.pending_projects} 个新对话已登记，DeepSeek Harness 下次重启后会出现在它的“`);
@@ -633,6 +760,9 @@ function fmtReset(ts){
 function pctCls(left){ return left == null ? "" : left <= 10 ? "bad" : left <= 30 ? "warn" : ""; }
 const bar = (pct, cls) => `<div class="bar"><i class="${cls || ""}" style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
 function meterHtml(k){
+  const picked=agents.find(a=>a.key===k);
+  if (picked?.text_only || /^(dsh|codex)-/.test(picked?.source))
+    return '<span data-no-i18n>'+esc(meetingText("请在所选服务商查看用量和费用。","View usage and billing with the selected provider."))+'</span>';
   const stats = (cur && (window._jobs || {})[cur] || {}).stats || {};
   const u = usage[k] || {}, s = stats[k] || {};
   const quota = u.ok
@@ -652,7 +782,8 @@ function renderMeters(){
   document.querySelectorAll(".meter").forEach(el => { el.innerHTML = meterHtml(el.dataset.k); });
   // 额度 ≤30% / ≤10% 时，在参会条上直接亮黄 / 红点
   document.querySelectorAll(".alert-dot").forEach(el => {
-    const u = usage[el.dataset.k] || {};
+    const seat=agents.find(a=>a.key===el.dataset.k);
+    const u = (seat?.text_only || /^(dsh|codex)-/.test(seat?.source)) ? {} : usage[el.dataset.k] || {};
     const left = u.ok ? Math.min(...u.windows.map(w => w.left == null ? 100 : w.left)) : null;
     const low = u.ok && u.windows.some(w => w.low);
     el.className = "alert-dot " + (low && pctCls(left) !== "bad" ? "warn" : pctCls(left));
@@ -1094,7 +1225,8 @@ $("#f").onsubmit = async e => {
                   models: Object.fromEntries(targets.filter(k => choices[k]).map(k => [k, choices[k]])), conv: cur,
                   roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
                   isolate: mode === "collab" && $("#write").checked && $("#isolate").checked};
-    body.api_revisions=Object.fromEntries(agents.filter(a=>a.text_only && targets.includes(a.key))
+    body.sources=selectedSources(targets);
+    body.api_revisions=Object.fromEntries(agents.filter(a=>(a.text_only || a.source) && targets.includes(a.key))
       .map(a=>[a.key,a.connection_id]));
     await Promise.all([...files, ...paths].map(settled));
     const selectedPaths = paths.filter(entry => !entry.removed && owner.paths.includes(entry));
@@ -1196,11 +1328,19 @@ $("#usageBtn").onclick = e => {
   e.stopPropagation();
 };
 $("#targets").addEventListener("click", e => {
+  const source=e.target.closest(".source-choice");
+  if (source) { e.stopPropagation(); chooseSource(source); return; }
+  const manage=e.target.closest(".manage-sources");
+  if (manage) {
+    e.stopPropagation(); closeMenus();
+    openSourceSettings(manage.dataset.k==="antigravity"?"gemini":manage.dataset.k);
+    return;
+  }
   const b = e.target.closest(".ag-model");
   if (!b) return;
   const p = document.querySelector(`.popover[data-k="${b.dataset.k}"]`);
   const open = p.hidden; closeMenus();
-  p.hidden = !open;
+  if (open) showModelPop(p);
   e.stopPropagation();
 });
 document.addEventListener("click", e => {
@@ -2050,15 +2190,105 @@ async function loadSettings(){
   return settingsData;
 }
 const providerSpec = {
-  claude: {name:"Claude", base:"https://api.anthropic.com", protocols:{messages:"Messages", "messages-key":"Messages (x-api-key)"}},
+  claude: {name:"Claude", base:"https://api.anthropic.com", protocols:{messages:"Messages", "messages-key":"Messages (x-api-key)", chat:"Chat Completions", responses:"Responses"}},
   codex: {name:"Codex", base:"https://api.openai.com/v1", protocols:{responses:"Responses", chat:"Chat Completions"}},
-  gemini: {name:"Gemini", base:"https://generativelanguage.googleapis.com/v1beta", protocols:{generate:"generateContent", chat:"Chat Completions"}},
-  deepseek: {name:"DeepSeek", base:"https://api.deepseek.com", protocols:{chat:"Chat Completions"}}
+  gemini: {name:"Gemini", base:"https://generativelanguage.googleapis.com/v1beta", protocols:{generate:"generateContent", chat:"Chat Completions", responses:"Responses"}},
+  deepseek: {name:"DeepSeek", base:"https://api.deepseek.com", protocols:{chat:"Chat Completions", responses:"Responses"}}
 };
 const providers = Object.keys(providerSpec);
 const modeId = k => "#set" + k[0].toUpperCase() + k.slice(1);
 const field = (k,suffix) => document.getElementById(k+suffix);
 const defaultMode = k => k==="gemini" ? "cli" : "auto";
+
+
+async function openSourceSettings(key){
+  if (!await loadSettings()) return ui.alert(meetingText("读取设置失败，请稍后再试","Could not load settings. Try again."));
+  fillSettings();
+  $("#settings").showModal();
+  $('.set-nav [data-page="models"]').click();
+  const btn=field(key,"AddProfile");
+  btn.scrollIntoView({block:"center"});
+  btn.focus({preventScroll:true});
+}
+function readProfile(box){
+  const f=k=>box.querySelector(`[data-field="${k}"]`);
+  const row={name:f("name").value.trim(),base_url:f("base_url").value.trim(),protocol:f("protocol").value,
+             models:f("models").value.split(/[\n,，]+/).map(s=>s.trim()).filter(Boolean)};
+  if (box.dataset.id) Object.assign(row,{id:box.dataset.id, revision:box.dataset.revision});
+  if (f("keyless").checked) row.keyless=true;
+  else if(f("secret").value.trim()) row.secret=f("secret").value.trim();
+  return row;
+}
+function addProfile(k,row={}){
+  const t=meetingText, list=field(k,"Profiles");
+  const box=document.createElement("details");
+  box.className="profile-card api-details";
+  if (row.id) Object.assign(box.dataset,{id:row.id,revision:row.revision});
+  box.open=!row.id;
+  const choices=Object.entries(providerSpec[k].protocols).map(([v,l])=>`<option value="${v}">${esc(l)}</option>`).join("");
+  box.innerHTML=`<summary></summary>
+    <label class="set"><span>${t("来源名称","Source name")}</span><input data-field="name" type="text" maxlength="64" autocomplete="off" placeholder="${t("例如 工作室","e.g. Studio")}"></label>
+    <label class="set"><span>${t("接口协议","Protocol")}</span><select data-field="protocol">${choices}</select></label>
+    <label class="set"><span>${t("API 基础地址","API base URL")}</span><input data-field="base_url" type="url" autocomplete="off" spellcheck="false" maxlength="512" placeholder="https://…"></label>
+    <label class="set"><span>${t("模型 ID","Model IDs")}</span><textarea rows="2" data-field="models" spellcheck="false" placeholder="${t("每行一个，可填多个","One per line")}"></textarea></label>
+    <label class="set"><span>${t("API 密钥","API key")}</span><input data-field="secret" type="password" autocomplete="new-password" spellcheck="false" maxlength="1280"></label>
+    <label class="local-no-key" hidden><input data-field="keyless" type="checkbox"> ${t("此本机服务无需密钥","This local service requires no key")}</label>
+    <div class="hint">${t("密钥按来源保存在 Windows 凭据管理器。测试会发送一条短消息，可能计费。","Keys are stored per source in Windows Credential Manager. Tests send a short request and may incur charges.")}</div>
+    <div class="api-actions"><select class="profile-model" aria-label="${t("测试模型","Model to test")}"></select>
+      <button type="button" class="btn profile-test">${t("测试连接","Test connection")}</button>
+      <button type="button" class="btn ghost profile-remove">${t("移除来源","Remove source")}</button>
+    </div>
+    <div class="hint api-result" role="status"></div>`;
+  const f=s=>box.querySelector(`[data-field="${s}"]`);
+  for(const key of ["name","protocol","base_url"]) if (row[key]) f(key).value=row[key];
+  f("models").value=(row.models||[]).join("\n");
+  f("keyless").checked=!!row.keyless;
+  const select=box.querySelector(".profile-model"),test=box.querySelector(".profile-test"),result=box.querySelector(".api-result");
+  function update(event){
+    if (["base_url","keyless"].includes(event?.target?.dataset?.field)) f("secret").value="";
+    const url=f("base_url").value.trim().replace(/\/+$/,"");
+    const local=/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url);
+    f("keyless").closest("label").hidden=!local;
+    if (!local) f("keyless").checked=false;
+    f("secret").disabled=f("keyless").checked;
+    f("secret").placeholder=f("keyless").checked ? t("免密","No key") : row.id&&!row.keyless&&row.base_url===url?
+      t("留空沿用已保存的密钥","Leave blank to keep saved key"):t("输入密钥","Enter API key");
+    const data=readProfile(box);
+    box.querySelector("summary").textContent=(data.name||t("新 API 来源","New API source"))+" · "+data.models.length+t(" 个模型"," models");
+    const prior=select.value;
+    select.replaceChildren(...data.models.map(m=>new Option(m,m)));
+    if (data.models.includes(prior)) select.value=prior;
+    select.hidden=data.models.length<2;
+    result.textContent="";
+  }
+  box.addEventListener("input",update);
+  box.addEventListener("change",update);
+  box.querySelector(".profile-remove").onclick=async()=>{
+    if (row.id && !await ui.confirm(t("保存后将移除此来源及专属密钥，其他登录不受影响。继续吗？","Saving will remove this source and its key. Other sign-ins stay intact. Continue?"))) return;
+    f("secret").value="";
+    box.remove();
+  };
+  test.onclick=async()=>{
+    const payload=()=>JSON.stringify({provider:k,profile:readProfile(box),model:select.value});
+    const body=payload();
+    test.disabled=true;
+    result.className="hint api-result";
+    result.textContent=t("正在发送测试消息…","Sending test message…");
+    try {
+      await apiJson("/api/connection/check",{method:"POST",body});
+      if (body!==payload()) return;
+      result.textContent=t("已收到模型回复。保存后可在参会条切换。","Model replied. Save to use this source in the model picker.");
+      result.classList.add("ok");
+    } catch(e){
+      if(body!==payload()) return;
+      result.textContent=window.RT_T?.(e.message) ?? e.message;
+      result.classList.add("bad");
+    } finally {test.disabled=false;}
+  };
+  list.append(box);update();
+  if(!row.id) f("name").focus();
+}
+function readProfiles(k){return [...field(k,"Profiles").children].map(readProfile);}
 
 function createConnections(){
   const t=meetingText;
@@ -2089,9 +2319,15 @@ function createConnections(){
         </div>
         <div class="hint api-result" role="status" id="${k}Result"></div>
       </div>
+      <div class="profile-section">
+        <div id="${k}Profiles"></div>
+        <button class="btn ghost add-profile" type="button" id="${k}AddProfile">＋ ${t("添加 API 来源","Add API source")}</button>
+        <div class="hint">${t("保留原登录。保存后，点参会条的模型名切换来源。直连仅支持文字。","Keep your sign-in. After saving, click the model name to switch sources. Direct APIs are text only.")}</div>
+      </div>
     </div>`;
   }).join("");
   for (const k of providers) {
+    field(k,"AddProfile").onclick=()=>addProfile(k);
     const clearResult=()=>{field(k,"Result").textContent="";};
     const reset=()=>{
       field(k,"ApiKey").value="";
@@ -2189,7 +2425,10 @@ async function forgetKey(k){
   } catch(e){ field(k,"Result").textContent=window.RT_T?.(e.message) ?? e.message; }
 }
 createConnections();
-$("#settings").addEventListener("close",()=>providers.forEach(k=>field(k,"ApiKey").value=""));
+$("#settings").addEventListener("close",()=>providers.forEach(k=>{
+  field(k,"ApiKey").value="";
+  field(k,"Profiles").replaceChildren();
+}));
 function fillSettings(){
   const d = settingsData, s = d.settings;
   $("#setModels").innerHTML = Object.entries(d.options).map(([k, o]) =>
@@ -2207,6 +2446,10 @@ function fillSettings(){
     .map(([f, label]) => `<label class="set"><span></span><span><input type="checkbox" class="set-extra" data-k="${esc(k)}" data-f="${esc(f)}" ${s.agents[k]?.[f] ? "checked" : ""}> ${esc(label)}</span></label>`)).join("");
   $("#setMode").value = s.default_mode;
   for (const k of providers) {
+    const list=field(k,"Profiles");
+    list.replaceChildren();
+    for (const row of s[k+"_profiles"]||[]) addProfile(k,row);
+    list.dataset.initial=JSON.stringify(readProfiles(k));
     const config=s[k+"_api"] || {};
     $(modeId(k)).value=s[k+"_backend"] || defaultMode(k);
     field(k,"ApiBase").value=config.base_url || providerSpec[k].base;
@@ -2304,8 +2547,14 @@ $("#setSave").onclick = async () => {
   const all = {default_mode: $("#setMode").value, timeout: $("#setTimeout").valueAsNumber, port: +$("#setPort").value,
                browser: $("#setBrowser").value, auto_exit: $("#setAutoExit").checked};
   const body = Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== before[k]));
-  const changedConnections=[];
+  const changedConnections=[], changedProfiles=[];
   for (const k of providers) {
+    const rows=readProfiles(k);
+    if (field(k,"Profiles").dataset.initial!==JSON.stringify(rows)) {
+      body[k+"_profiles"]=rows;
+      body[k+"_profiles_revision"]=before[k+"_profiles_revision"];
+      changedProfiles.push(k);
+    }
     const connection=$(modeId(k)).value, previous=before[k+"_backend"] || defaultMode(k);
     if (connection!==previous) body[k+"_backend"]=connection;
     if (connection==="direct") {
@@ -2330,13 +2579,15 @@ $("#setSave").onclick = async () => {
     settingsData.settings = r.settings;
     // 改了默认模型：清掉本页记住的选择，按新的默认显示
     const changed = Object.keys(r.settings.agents).filter(k => r.settings.agents[k].model !== before.agents[k]?.model);
-    if (changedConnections.length){
+    if (changedConnections.length || changedProfiles.length){
       changed.push(...changedConnections);
       for (const k of providers) field(k,"ApiKey").value="";
       if (await loadSettings()) fillSettings();
       loadAccounts();
     }
-    if (changed.length) {
+    if (changed.length || changedProfiles.length) {
+      try {const sources=rememberedSources(); changed.forEach(k=>delete sources[k]);
+        localStorage.setItem("modelSources",JSON.stringify(sources));} catch(e){}
       try { const saved = JSON.parse(localStorage.getItem("models") || "{}"); changed.forEach(k => delete saved[k]);
             localStorage.setItem("models", JSON.stringify(saved)); } catch(e){}
       await rebuildAgents();
@@ -2413,7 +2664,7 @@ let templates = [];
 async function loadTemplates(){ try { templates = (await apiJson("/api/templates")).templates || []; } catch(e){ templates = []; } }
 function currentTemplate(name){
   const targets = selected(), ch = models();
-  return {name, mode, ...meetingOptions(), targets, lead: $("#lead").value, rounds: selectedRounds(), write: mode !== "debate" && $("#write").checked,
+  return {name, mode, ...meetingOptions(), targets, sources:selectedSources(targets), lead: $("#lead").value, rounds: selectedRounds(), write: mode !== "debate" && $("#write").checked,
           roles: Object.fromEntries(targets.filter(k => roles[k]).map(k => [k, roles[k]])),
           models: Object.fromEntries(targets.filter(k => ch[k]).map(k => [k, ch[k]]))};
 }
@@ -2451,9 +2702,20 @@ function applyWorkflowSettings(t){
   if (t.models && Object.keys(t.models).length) {
     let saved = {}; try { saved = JSON.parse(localStorage.getItem("models") || "{}"); } catch(e){}
     try { localStorage.setItem("models", JSON.stringify(Object.assign(saved, t.models))); } catch(e){}
-    loadAgents({agents, workspace:WS});
+    const picked=rememberedSources();
+    for (const key of Object.keys(t.models)) {
+      const group=agentCatalog.find(a=>a.key===key)?.sources?.find(g=>g.source===(t.sources?.[key]||"") && g.models.includes(t.models[key]));
+      if (group) picked[key]={source:group.source, revision:group.revision};
+      else if (t.sources?.[key]) picked[key]={source:t.sources[key],revision:""};
+      else delete picked[key];
+    }
+    try {localStorage.setItem("modelSources",JSON.stringify(picked));} catch(e){}
+    loadAgents({agents:agentCatalog, workspace:WS});
   }
-  document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => { if (!cb.disabled) cb.checked = (t.targets || []).includes(cb.value); });
+  document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => { if (!cb.disabled) {
+    const seat=agents.find(a=>a.key===cb.value);
+    cb.checked = (t.targets || []).includes(cb.value) && !seat?.stale && !seat?.text_only && !seat?.source;
+  } });
   syncLead();
   if (t.lead && selected().includes(t.lead)) $("#lead").value = t.lead;
 }

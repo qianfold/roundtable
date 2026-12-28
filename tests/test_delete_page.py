@@ -42,7 +42,7 @@ CASES = ["cancel", "success", "missing", "conflict", "storage", "plain500", "leg
          "ui_tie_select", "ui_tie_pause", "ui_tie_revise", "ui_tie_resolved",
          "ui_flow_settings", "ui_resume_author", "ui_resume_options", "ui_evidence_en",
          "ui_codex_api", "ui_codex_api_en", "ui_plugin_guide_en", "ui_workflow_messages_en",
-         "ui_all_connections", "ui_all_connections_en"]
+         "ui_all_connections", "ui_all_connections_en", "ui_sources", "ui_sources_en"]
 BOOT = r"""
 <script>
 const fixture = (() => {
@@ -135,6 +135,21 @@ const fixture = (() => {
     const path = new URL(url, location.href).pathname;
     // 在线心跳和设置不算进被测操作（不计数、不影响“请求是否结束”的判断）
     if (path === "/api/ping") return Response.json({ok:true,app_mode:false});
+    if (scenario.startsWith("ui_sources")) {
+      if (path==="/api/agents") return Response.json({workspace:"test",agents:["claude","codex","gemini","deepseek"].map(key=>{
+        const main={key,label:key,short:key,available:true,running:true,models:["shared"],default_model:"shared",color:"#444"};
+        return {...main,sources:[{...main,source:"",connection:"account",name:"",revision:""},
+          {...main,source:"api-alt",name:"studio",revision:"alt-1",models:["shared","other/demo"],text_only:true},
+          {...main,source:"api-same",name:"lab",revision:"alt-2",models:["shared"],text_only:true}]};
+      })});
+      if(path==="/api/run"){submitted=JSON.parse(opts.body);return Response.json({id:"abc",turns:1});}
+      if(path==="/api/settings"){
+        if(opts.method==="POST") stages.savedProfiles=JSON.parse(opts.body);
+        return Response.json({settings:{default_mode:"direct",timeout:900,port:8765,gemini_backend:"cli",
+          browser:"app",auto_exit:true,agents:{},codex_profiles:[],codex_profiles_revision:"empty"},options:{},restart:[]});
+      }
+      if(path==="/api/connection/check"){stages.probe=JSON.parse(opts.body);return Response.json({ok:true});}
+    }
     if (scenario.startsWith("ui_codex_api") || scenario==="ui_plugin_guide_en" || scenario.startsWith("ui_all_connections")) {
       if (path==="/api/connection/check") {
         (stages.probes ||= []).push(JSON.parse(opts.body));
@@ -357,6 +372,38 @@ const fixture = (() => {
   }
   async function uiCase(){
     const el = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+    if (scenario.startsWith("ui_sources")) {
+      const keys=["claude","codex","gemini","deepseek"],en=scenario.endsWith("_en");
+      await until(()=>el(".source-choice"),900);
+      const choose=(k,n)=>{el('.ag-model[data-k="'+k+'"]').click();
+        el('.popover[data-k="'+k+'"] .source-choice[data-source="api-alt"][data-index="'+n+'"]').click();};
+      for(const k of keys) {
+        choose(k,k==="deepseek"?1:0);
+        await until(()=>el('.agent-chip[data-k="'+k+'"] .source-badge')?.textContent==="studio",500);
+        const cb=el('#targets input[value="'+k+'"]');
+        if (!cb.checked) cb.click();
+      }
+      el("#settingsBtn").click(); await until(()=>el("#settings").open,900);
+      el('.set-nav [data-page="models"]').click();
+      el("#codexAddProfile").click();
+      const box=el("#codexProfiles .profile-card"), find=k=>box.querySelector('[data-field="'+k+'"]');
+      const translated=en?!/[一-鿿]/.test(box.innerText):box.innerText.includes("来源名称");
+      find("name").value="test";find("base_url").value="http://127.0.0.1:8000/v1";
+      find("base_url").dispatchEvent(new Event("input",{bubbles:true}));
+      find("models").value="shared\nother/demo";
+      find("models").dispatchEvent(new Event("input",{bubbles:true}));
+      find("secret").value="test-password";box.querySelector(".profile-test").click();
+      await until(()=>stages.probe,900);
+      el("#setSave").click();await until(()=>stages.savedProfiles&&!el("#setSave").disabled,1000);
+      el("#setClose").click();
+      el("#prompt").value="fixture";el("#prompt").dispatchEvent(new Event("input",{bubbles:true}));
+      el("#send").click();await until(()=>submitted,1100);
+      const routed=keys.every(k=>submitted?.sources?.[k]==="api-alt"&&submitted?.api_revisions?.[k]==="alt-1"
+          && submitted?.models?.[k]===(k==="deepseek"?"other/demo":"shared"));
+      const safe=!JSON.stringify(localStorage).includes("test-password")&&!JSON.stringify(submitted||{}).includes("test-password");
+      const saved=stages.savedProfiles?.codex_profiles?.[0]?.models?.length===2 && stages.probe?.model==="shared";
+      return {scenario,passed:!!(!uncaught&&routed&&saved&&safe&&translated),routed,saved,safe,translated,uncaught};
+    }
     if (scenario.startsWith("ui_all_connections")) {
       el("#settingsBtn").click();
       await until(()=>el("#settings").open,900);

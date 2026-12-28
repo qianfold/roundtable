@@ -24,6 +24,7 @@ import panel
 import evidence
 import cooperation
 import provider_api
+import model_routes
 from debate_choices import CHECK_INSTRUCTIONS, ChoiceAgenda, confirmation, protocol_lines
 from tools.attachment_scope import SelectedFiles
 from tools.zip_materials import prepare_zip_materials
@@ -1056,7 +1057,7 @@ class Orchestrator:
                 _, draft, starts, _ = job._review_stage_locked()
                 # 旧会议没有额外的模型字段。原卡标题最后一段来自当次实际派发的模型。
                 model = starts[key]["title"].rpartition(" · ")[2]
-                if " · " not in starts[key]["title"]:
+                if " · " not in starts[key]["title"] or (job.opts.get("sources") or {}).get(key):
                     model = (job.opts.get("models") or {}).get(key)
                 old_state = job.state
                 job.state = "running"
@@ -1182,16 +1183,27 @@ class Orchestrator:
                 raise ValueError("服务正在关闭，不能再发送")
             # Bind the selected text-only routes to this turn while the seat registry is locked.
             revisions = opts_copy.pop("api_revisions", None)
-            routes = {}
+            routes, versions = {}, {}
+            opts_copy.pop("source_versions", None)
+            sources = opts_copy.get("sources") or {}
             for key in unique_targets:
-                seat = self.agents.get(key)
+                source = sources.get(key)
+                model = (opts_copy.get("models") or {}).get(key)
+                seat = model_routes.resolve(self.agents.get(key), source, model)
                 direct = getattr(seat, "TEXT_ONLY", False) is True
-                if revisions is not None and revisions.get(key, "") != (seat.connection_id if direct else ""):
+                revision = getattr(seat, "connection_id", "") if source or direct else ""
+                if revisions is not None and revisions.get(key, "") != revision:
                     raise ValueError(provider_api.CHANGED)
+                if source:
+                    versions[key] = revision
+                elif direct and isinstance(seat.app_config, dict):
+                    versions[key] = seat.app_config.get(key+"_api_revision","")
                 if direct:
                     if files_copy or selected_paths or opts_copy.get("write"):
                         raise ValueError(provider_api.TEXT_ONLY)
                     routes[key] = dict(seat.options)
+            if versions:
+                opts_copy["source_versions"] = versions
             opts_copy.pop("direct_api", None)
             if routes:
                 opts_copy["direct_api"] = routes
@@ -1614,7 +1626,17 @@ class Orchestrator:
         tie_verification = isinstance(prompt, debate_tie_flow.VerificationPrompt)
         independent = isinstance(prompt, panel.Independent)
         write = job.opts.get("write", False) if write is None else write
-        agent = self.agents[key]
+        source = (job.opts.get("sources") or {}).get(key)
+        model = model_override or (job.opts.get("models") or {}).get(key)
+        try:
+            agent = model_routes.resolve(self.agents[key], source, model)
+        except ValueError as exc:
+            raise AgentError(str(exc)) from None
+        if source and (job.opts.get("source_versions") or {}).get(key) != getattr(agent,"connection_id",""):
+            raise AgentError(provider_api.CHANGED)
+        if not source and key in (job.opts.get("source_versions") or {}):
+            if job.opts["source_versions"][key] != agent.app_config.get(key+"_api_revision",""):
+                raise AgentError(provider_api.CHANGED)
         deepseek_opening = getattr(prompt, "deepseek_debate_opening", False)
         route = agent.options if getattr(agent, "TEXT_ONLY", False) is True else None
         if (job.opts.get("direct_api") or {}).get(key) != route:
@@ -1622,7 +1644,7 @@ class Orchestrator:
         if route and (write or job.files or job.opts.get("paths")):
             raise AgentError(provider_api.TEXT_ONLY)
         deepseek_web_first = getattr(prompt, "deepseek_web_first", False)
-        model = model_override or (job.opts.get("models") or {}).get(key) or agent.default_model()
+        model = model or agent.default_model()
         with job.lock:
             events = [] if card_summary or independent else _history_events(job.events)
         users = [e["i"] for e in events if e["kind"] == "user"]
@@ -1666,7 +1688,10 @@ class Orchestrator:
             prompt = role_prompt + prompt
             fresh_prompt = role_prompt + fresh_prompt
             title = f"{title} · {role}"
-        title = f"{title} · {model}"
+        if source and getattr(agent,"source_name",""):
+            title += " · " + agent.source_name
+        display = agent.display_model(model) if isinstance(agent, (model_routes.HarnessSource, model_routes.CodexSource)) else model
+        title = f"{title} · {display}"
         job.emit(key, "start", "", title)
         t0 = time.time()
         call_stats: dict = {}

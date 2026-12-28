@@ -145,7 +145,7 @@ class ProviderRequests(unittest.TestCase):
                 self.api.validate_settings(dict(self.options,base_url=url,keyless=True))
 
     def test_incompatible_protocols_and_full_urls_are_rejected(self):
-        for provider,protocol in [("claude","responses"),("gemini","messages"),("deepseek","generate"),("codex","messages")]:
+        for provider,protocol in [("claude","generate"),("gemini","messages"),("deepseek","generate"),("codex","messages")]:
             with self.assertRaises(ValueError):
                 self.api.validate_settings(dict(self.options,protocol=protocol),provider)
         for suffix in ["/messages","/chat/completions","/responses","/models/a:generateContent"]:

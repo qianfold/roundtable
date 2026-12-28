@@ -4,6 +4,8 @@ pywebview>=5.0       # 提供 WebView2 组件（编译桌面窗口 app\圆桌.ex
 pywin32>=306         # Windows 宿主与 Shell 媒体信息
 xlrd==2.0.2          # 直接解析旧 .xls 的工作表数据
 anthropic==2.25.0    # Claude Messages API 直连
+PyYAML==6.0.3        # 读取 Harness 模型清单
+tomli>=2.0.1; python_version < "3.11"  # 读取 Codex 模型来源
 Pillow>=10.0         # 读图片、视频截帧缩放
 imageio-ffmpeg>=0.5  # 自带 ffmpeg，读视频时抽几帧画面
 pypdfium2>=4.0       # 读 PDF 文字（没有 Poppler 的 pdftotext 时用它）

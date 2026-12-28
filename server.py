@@ -27,6 +27,7 @@ from urllib.parse import urlparse, parse_qs
 from agents import AUTH, PLUGIN_REPORT, SESSIONS, Agent, build_agents, make_seat, AgentError, RunHandle, running_processes, gemini_backend
 from contextlib import nullcontext
 import provider_api
+import model_routes
 from orchestrator import DeleteFailed, IsolationBaselineRequired, Orchestrator, browser_rounds, configured_rounds
 import desktop
 
@@ -165,6 +166,9 @@ def _connections():
         direct = getattr(seat, "TEXT_ONLY", False) is True
         values[key + "_revision"] = seat.connection_id if direct else ""
         values[key + "_has_key"] = bool(direct and not options.get("keyless") and seat.check_login())
+        rows = model_routes.profiles(CFG, key)
+        values[key + "_profiles"] = rows
+        values[key + "_profiles_revision"] = model_routes.fingerprint(rows)
     return values
 
 
@@ -177,6 +181,8 @@ def _connection_update(key, body, new):
     if backend not in modes:
         raise RequestError("接入方式无效")
     new[backend_field] = backend
+    if backend == "direct" and CFG.get(backend_field) != "direct":
+        new[key + "_native_backend"] = CFG.get(backend_field, "cli" if key == "gemini" else "auto")
     secret = body.get(key + "_key", "")
     forget = body.get("forget_" + key + "_key", False)
     revision = getattr(AGENTS.get(key), "connection_id", "")
@@ -194,6 +200,7 @@ def _connection_update(key, body, new):
     except ValueError as exc:
         raise RequestError(str(exc)) from None
     new[api_field] = options
+    new[key + "_api_revision"] = secrets.token_hex(16)
     if options.get("keyless"):
         if secret or forget:
             raise RequestError("免密连接不能提交密钥。")
@@ -214,18 +221,18 @@ def _save_connections(changes, disk):
     # Validate all seats before touching the vault. If any write fails, restore prior keys.
     applied = []
     try:
-        for key, url, old, secret in changes:
+        for key, url, old, secret, *profile in changes:
             try:
-                provider_api.set_key(ROOT, url, secret, key)
+                provider_api.set_key(ROOT, url, secret, key, *profile)
             except (ImportError, ValueError):
                 raise RequestError(provider_api.VAULT_ERROR) from None
-            applied.append((key, url, old))
+            applied.append((key, url, old, profile))
         save_cfg(disk)
     except Exception:
         rollback_failed = False
-        for key, url, old in reversed(applied):
+        for key, url, old, profile in reversed(applied):
             try:
-                provider_api.set_key(ROOT, url, old, key)
+                provider_api.set_key(ROOT, url, old, key, *profile)
             except (ImportError, ValueError):
                 rollback_failed = True
         if rollback_failed:
@@ -242,9 +249,17 @@ def test_connection(body):
                 key + "_key": body.get("secret", ""), key + "_revision": body.get("revision", "")}
     cfg = {}
     with _CFG_LOCK:
-        change = _connection_update(key, proposed, cfg)
-        seat = make_seat(cfg, key)
-        secret = change[-1] if change else ("" if seat.options.get("keyless") else seat._key())
+        if "profile" in body:
+            try:
+                options, secret = model_routes.test_profile(ROOT, key, model_routes.profiles(CFG,key),
+                                                             body["profile"], body.get("model"))
+            except ValueError as exc:
+                raise RequestError(str(exc)) from None
+            seat = make_seat({key+"_backend":"direct", api_field:options}, key)
+        else:
+            change = _connection_update(key, proposed, cfg)
+            seat = make_seat(cfg, key)
+            secret = change[-1] if change else ("" if seat.options.get("keyless") else seat._key())
     # This explicit test never saves a setting or includes workspace, meeting or account data.
     try:
         seat.request("Reply with exactly OK.", secret, 30, RunHandle())
@@ -308,14 +323,25 @@ def apply_settings(body):
             agent_new[k] = upd
     changed = [k for k in provider_api.PROVIDERS
                if {k + "_backend", k + "_api", k + "_key", "forget_" + k + "_key"}.intersection(body)]
+    profiles_changed = [k for k in provider_api.PROVIDERS if k + "_profiles" in body]
     orch = globals().get("ORCH")
-    with _CFG_LOCK, (orch._get_lock() if changed and orch else nullcontext()):
-        affected = set(changed)
+    affected = set(changed + profiles_changed)
+    with _CFG_LOCK, (orch._get_lock() if affected and orch else nullcontext()):
         if "gemini" in affected:
             affected.add("antigravity")
-        if changed and orch and any(j.state == "running" and affected.intersection(j.targets) for j in orch.jobs.values()):
+        if affected and orch and any(j.state == "running" and affected.intersection(j.targets) for j in orch.jobs.values()):
             raise RequestError(provider_api.BUSY)
         credentials = [item for k in changed if (item := _connection_update(k, body, new))]
+        for key in profiles_changed:
+            previous = model_routes.profiles(CFG, key)
+            if body.get(key + "_profiles_revision") != model_routes.fingerprint(previous):
+                raise RequestError(provider_api.CHANGED)
+            try:
+                rows, changes = model_routes.prepare_profiles(ROOT, key, previous, body[key + "_profiles"])
+            except ValueError as exc:
+                raise RequestError(str(exc)) from None
+            new[key + "_profiles"] = rows
+            credentials.extend(changes)
         with open(CFG_PATH, encoding="utf-8-sig") as f:
             disk = json.load(f)  # 以磁盘上的为底，保留手动加的其他字段
         disk.update(new)
@@ -770,7 +796,7 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/agents":
             # 每次打开/刷新网页都会调这里：顺便检查各家的桌面应用有没有在后台开着
             procs = running_processes()
-            self._json({"agents": [a.status(procs) for a in list(AGENTS.values())], "workspace": WORKSPACE})
+            self._json({"agents": [model_routes.status(a,procs) for a in list(AGENTS.values())], "workspace": WORKSPACE})
         elif u.path == "/api/accounts":
             # 设置页“账号与安装”：每家装没装、登录了没有（会实际查一次登录状态，最多等十几秒）
             self._json({"accounts": accounts_status()})
@@ -1019,7 +1045,16 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(models, dict) or any(k not in AGENTS for k in models):
                 raise RequestError("models 包含未知智能体或格式错误")
             models = {k: models[k] for k in targets if k in models}
-            if any(v not in AGENTS[k].models() for k, v in models.items()):
+            sources = body.get("sources", {})
+            if (not isinstance(sources, dict) or any(k not in targets or not isinstance(v, str) or
+                    (v and not models.get(k)) for k, v in sources.items())):
+                raise RequestError(provider_api.CHANGED)
+            sources = {k:v for k,v in sources.items() if v}
+            try:
+                seats = {k:model_routes.resolve(AGENTS[k], sources.get(k), models.get(k)) for k in targets}
+            except ValueError as exc:
+                raise RequestError(str(exc)) from None
+            if any(not isinstance(v,str) or v not in seats[k].models() for k, v in models.items()):
                 raise RequestError("models 包含无效模型")
             write = body.get("write", False)
             if type(write) is not bool:
@@ -1034,7 +1069,7 @@ class H(BaseHTTPRequestHandler):
                 raise RequestError("主持人或作者必须是所选成员")
             files = string_list(body.get("files", []), "files")
             for key in targets:
-                seat = AGENTS[key]
+                seat = seats[key]
                 if getattr(seat, "TEXT_ONLY", False) is True:
                     if write or files or body.get("paths"):
                         raise RequestError(provider_api.TEXT_ONLY)
@@ -1049,6 +1084,8 @@ class H(BaseHTTPRequestHandler):
                 raise RequestError("roles 必须是 {智能体: 不超过 200 字的角色说明}")
             roles = {k: v.strip() for k, v in roles.items() if k in targets and v.strip()}
             opts = {"write": write, "lead": lead, "rounds": rounds, "models": models}
+            if sources:
+                opts["sources"] = sources
             revisions = body.get("api_revisions", {})
             if not isinstance(revisions, dict):
                 raise RequestError(provider_api.CHANGED)
@@ -1413,7 +1450,21 @@ def clean_template(t):
         out["roles"] = {k: v.strip()[:200] for k, v in roles.items() if k in AGENTS and isinstance(v, str) and v.strip()}
     models = t.get("models") or {}
     if isinstance(models, dict):
-        out["models"] = {k: v for k, v in models.items() if k in AGENTS and isinstance(v, str) and v in AGENTS[k].models()}
+        sources = t.get("sources") or {}
+        if not isinstance(sources, dict):
+            raise RequestError(provider_api.CHANGED)
+        out["models"] = {}
+        for k,v in models.items():
+            if k not in AGENTS or not isinstance(v, str):
+                continue
+            try:
+                seat = model_routes.resolve(AGENTS[k],sources.get(k),v)
+            except ValueError as exc:
+                raise RequestError(str(exc)) from None
+            if v in seat.models():
+                out["models"][k] = v
+                if sources.get(k):
+                    out.setdefault("sources",{})[k] = sources[k]
     return out
 
 

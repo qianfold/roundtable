@@ -252,6 +252,99 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(all(not getattr(app.AGENTS[k],"TEXT_ONLY",False) for k in keys))
             self.assertEqual(len(saved),4)
 
+    def test_named_api_sources_dispatch_all_four_without_changing_login(self):
+        import provider_api
+        from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+        app = self.app
+        path = Path(app.CFG_PATH)
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        saved, calls = {}, []
+        class Reply(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path,self.headers.get("Authorization"),body["model"]))
+                data={"status":"completed","output":[{"type":"message","role":"assistant",
+                      "content":[{"type":"output_text","text":"received"}]}]}
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+        httpd=ThreadingHTTPServer(("127.0.0.1",0),Reply)
+        self.addCleanup(httpd.server_close)
+        threading.Thread(target=httpd.serve_forever,daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+        base="http://127.0.0.1:%s/v1" % httpd.server_port
+        def get(root,url,key,profile=""):
+            return saved.get((url,key,profile),"")
+        def put(root,url,secret,key,profile=""):
+            if secret: saved[url,key,profile]=secret
+            else: saved.pop((url,key,profile),None)
+        with patch.dict(app.CFG,app.CFG),patch.dict(app.AGENTS,app.AGENTS),patch.dict(app.MODEL_FIELD,app.MODEL_FIELD), \
+                patch.object(provider_api,"get_key",side_effect=get),patch.object(provider_api,"set_key",side_effect=put):
+            app.apply_settings(dict(gemini_backend="cli"))
+            originals=dict(app.AGENTS)
+            settings=app.current_settings()
+            change={}
+            keys=list(provider_api.PROVIDERS)
+            for k in keys:
+                change[k+"_profiles"]=[dict(name=g,base_url=base,protocol="responses",models=["shared","other/demo"],
+                    secret="fake-"+k+"-"+g) for g in ("one","two")]
+                change[k+"_profiles_revision"]=settings[k+"_profiles_revision"]
+            probe=dict(provider="claude",profile=change["claude_profiles"][1],model="other/demo")
+            self.assertEqual(self.request("/api/connection/check",probe),(200,{"ok":True}))
+            self.assertFalse(saved)
+            self.assertEqual(calls.pop(),("/v1/responses","Bearer fake-claude-two","other/demo"))
+            code,response=self.request("/api/settings",change)
+            self.assertEqual(code,200,response)
+            self.assertEqual(len(saved),8)
+            self.assertEqual(self.request("/api/settings",change)[0],400)
+            settings=response["settings"]
+            for k in keys: self.assertIs(app.AGENTS[k],originals[k])
+            code,catalog=self.request("/api/agents")
+            self.assertEqual(code,200)
+            by_key={item["key"]:item for item in catalog["agents"]}
+            self.assertNotIn("fake-",json.dumps([response,catalog])+path.read_text("utf-8-sig"))
+            def payload(index):
+                groups={k:next(g for g in by_key[k]["sources"] if g["name"]==("one","two")[index]) for k in keys}
+                return dict(mode="direct",targets=keys,prompt="Routing test",models={k:"shared" for k in keys},
+                    sources={k:g["source"] for k,g in groups.items()},api_revisions={k:g["revision"] for k,g in groups.items()})
+            first=payload(0)
+            for extra in [dict(write=True),dict(paths=["test.txt"]),dict(files=["x"]),
+                          dict(sources=dict(first["sources"],codex=first["sources"]["claude"])),
+                          dict(models=dict(first["models"],deepseek="not-listed")),dict(api_revisions={})]:
+                self.assertIn(self.request("/api/run",dict(first,**extra))[0],(400,409))
+            self.assertFalse(calls)
+            for i in range(2):
+                opts=payload(i)
+                code,result=self.request("/api/run",opts)
+                self.assertEqual(code,200,result)
+                job=app.ORCH.jobs[result["id"]]
+                job._thread.join(25)
+                self.assertEqual(job.state,"done",job.events[-1])
+                self.assertEqual(sorted(calls),sorted([("/v1/responses","Bearer fake-"+k+"-"+("one","two")[i],"shared") for k in keys]))
+                self.assertNotIn("fake-",json.dumps([job.opts,job.events]))
+                self.assertEqual([(k,v["model"]) for k,v in job.opts["direct_api"].items()],[(k,"shared") for k in keys])
+                calls.clear()
+            row1,row2=settings["codex_profiles"]
+            def edit(rows):
+                return {"codex_profiles":rows,"codex_profiles_revision":settings["codex_profiles_revision"]}
+            self.assertEqual(self.request("/api/settings",edit([dict(row1,base_url=base+"/alt"),row2]))[0],400)
+            self.assertEqual(len(saved),8)
+            with patch.object(app,"save_cfg",side_effect=OSError("disk unavailable")):
+                with self.assertRaises(OSError):
+                    app.apply_settings(edit([dict(row1,secret="new"),row2]))
+            self.assertEqual(saved[base,"codex",row1["id"]],"fake-codex-one")
+            self.assertEqual(self.request("/api/settings",edit([dict(row2,secret="updated")]))[0],200)
+            self.assertEqual(len(saved),7)
+            self.assertNotIn((base,"codex",row1["id"]),saved)
+            self.assertEqual(saved[base,"codex",row2["id"]],"updated")
+            self.assertEqual(self.request("/api/run",first)[0],400)
+            self.assertEqual(self.request("/api/run",opts)[0],409)
+            with self.assertRaises(app.AgentError):
+                app.ORCH.ask(job,"codex","retry","retry")
+            self.assertFalse(calls)
+
     def test_multi_seat_credential_failure_is_atomic(self):
         import provider_api
         app=self.app

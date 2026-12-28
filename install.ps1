@@ -191,13 +191,13 @@ Note 'Python' '正常' $pyNote
 
 # ---------- 2. Python 依赖 ----------
 if ($CheckOnly) {
-    $missing = & $py.Exe -c "import importlib.util as u;print(','.join(m for m in ['webview','win32com','PIL','imageio_ffmpeg','pypdfium2','xlrd','anthropic'] if not u.find_spec(m)))"
+    $missing = & $py.Exe -c "import importlib.util as u, sys;print(','.join(m for m in ['webview','win32com','PIL','imageio_ffmpeg','pypdfium2','xlrd','anthropic','yaml','tomllib' if sys.version_info >= (3,11) else 'tomli'] if not u.find_spec(m)))"
     Note 'Python 依赖' ($(if ($missing) { '缺' } else { '正常' })) ($(if ($missing) { "缺：$missing" } else { 'requirements.txt 里的都装了' }))
 } else {
     Say '装' 'python -m pip install -r requirements.txt'
     & $py.Exe -m pip install --user --disable-pip-version-check -r (Join-Path $Root 'requirements.txt')
     if ($LASTEXITCODE -ne 0) { Note 'Python 依赖' '失败' 'pip 安装失败，看上面的报错（常见原因：网络；可以换国内镜像：加 -i https://pypi.tuna.tsinghua.edu.cn/simple）'; }
-    else { Note 'Python 依赖' '正常' 'pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2、xlrd、anthropic' }
+    else { Note 'Python 依赖' '正常' 'pywebview、pywin32、Pillow、imageio-ffmpeg、pypdfium2、xlrd、anthropic、PyYAML' }
 }
 
 # ---------- 3. WebView2 运行库（桌面窗口要用；Windows 11 自带） ----------
