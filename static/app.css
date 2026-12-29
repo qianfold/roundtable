@@ -805,7 +805,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .acct-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px 9px 14px; border: 1px solid var(--border-strong);
   border-radius: var(--radius-md); background: var(--bg-subtle); min-height: 46px; }
 .acct-row .acct-icon { width: 10px; height: 10px; border-radius: 3px; flex: none; }
-.acct-row .acct-name { white-space: nowrap; font-weight: 600; font-size: 13.5px; color: var(--text-primary); }
+.acct-row .acct-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; font-size: 13.5px; color: var(--text-primary); }
 .acct-row .acct-state { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .acct-row .acct-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .acct-row .acct-state.ok { color: var(--ok); }
@@ -828,6 +828,27 @@ html[lang="en"] .set-page h3 .en { display: none; }   /* 英文界面不用再�
 .set-page .guide summary { cursor: pointer; font-weight: 600; font-size: 13px; }
 .set-page .guide-body { font-size: 13px; max-height: 52vh; overflow: auto; margin-top: 8px; }
 .set-page .guide-body pre { font-size: 12px; }
+
+/* In compact windows keep connection controls and the full settings menu in reach. */
+@media (max-width: 680px) {
+  .set-layout { grid-template-columns: minmax(0, 1fr); }
+  .set-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 10px;
+    border-right: 0; border-bottom: 1px solid var(--border-subtle); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+  .set-nav h2 { grid-column: 1 / -1; margin: 0 6px 5px; }
+  .set-nav button { padding: 7px 6px; overflow-wrap: anywhere; }
+  .set-main { padding: 14px; overflow-wrap: anywhere; }
+  .set-page .set > span:empty { display: none; }
+  .set-page .set > *, .set-page .set select, .set-page .set input[type=number] { min-width: 0; max-width: 100%; }
+  .acct-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 6px 9px; padding: 9px 10px; }
+  .acct-row .acct-note { grid-column: 2 / -1; white-space: normal; overflow-wrap: anywhere; }
+  .acct-row .acct-note:empty, .acct-row .acct-btns:empty { display: none; }
+  .acct-row .acct-btns { grid-column: 2 / -1; flex-wrap: wrap; }
+}
+@media (max-width: 470px) {
+  .set-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .acct-row { grid-template-columns: 10px minmax(0, 1fr); }
+  .acct-row .acct-state { grid-column: 2; white-space: normal; }
+}
 
 /* 窗口不够宽时，“模板”“用量”只留图标（悬停有说明），选项尽量留在一行 */
 @media (max-width: 1199px) {

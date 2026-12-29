@@ -120,7 +120,7 @@
     "Codex 接法或地址已变更，请恢复原设置后续跑，或开始新一轮。": "The Codex connection changed. Restore its previous settings to resume or start a new turn.",
     "Codex 桌面版没有在后台打开，打开后几秒内自动恢复": "Open the Codex desktop app or select Local Codex in Settings.",
     "在这里登录或安装智能体。四家都可以在【模型与权限】中配置和测试 API 直连，也可以继续使用本机工具。": "Sign in or install an agent here. All four support local tools and a direct API connection. Configure and test APIs in Models & permissions.",
-    "右上角和参会条只显示检测到装好的 AI。想用这里没有的编程 AI（命令行工具），看左边的【接入新 AI】。": "Only available agents appear in the status bar and participant list. Choose Add another AI for other command-line tools.",
+    "参会条显示已检测到的工具和可用的 API 来源。要新增独立席位，请打开【接入新 AI】。": "The participant bar shows detected tools and available API sources. To add a separate participant, choose Add another AI.",
     "自动工作流": "Automated workflow", "工作流": "Workflow", "返工上限": "Revisions",
     "协作选项": "Options", "匿名评审": "Blind review", "证据核验": "Verify evidence",
     "派发前确认": "Confirm assignments", "策略": "Strategy", "时间预算（分钟）": "Time budget (min)",
