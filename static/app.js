@@ -318,8 +318,28 @@ const loginRuns = new Map();   // 登录：家 -> 这一次登录的编号（再
 
 
 let agentCatalog = [];
-function rememberedSources(){
-  try { return JSON.parse(localStorage.getItem("modelSources") || "{}") || {}; } catch(e) {return {};}
+function storedMap(name){
+  try {
+    const value=JSON.parse(localStorage.getItem(name) || "{}");
+    if (value && typeof value==="object" && !Array.isArray(value)) return value;
+  } catch(e){}
+  return {};
+}
+// A second window may change startup preferences, never a draft's current recipients.
+const windowPicker = {models:storedMap("models"), modelSources:storedMap("modelSources")};
+function persistPicker(keys){
+  try {
+    for (const [name,choices] of Object.entries(windowPicker)) {
+      const saved=storedMap(name);
+      for (const key of keys) {
+        if (Object.hasOwn(choices,key)) saved[key]=choices[key];
+        else delete saved[key];
+      }
+      localStorage.setItem(name,JSON.stringify(saved));
+    }
+  } catch(e) {
+    ui.toast(meetingText("当前选择只在此窗口生效。","This selection applies only to this window."),"info");
+  }
 }
 function sourceName(key,g){
   if (g.name) return g.name;
@@ -369,12 +389,9 @@ function sourceMenu(a,cur){
   }).join("")}</div>`;
 }
 function rememberSource(k,group,model){
-  const choices=rememberedSources();
-  choices[k]={source:group.source,revision:group.revision};
-  const saved=JSON.parse(localStorage.getItem("models")||"{}")||{};
-  saved[k]=model;
-  localStorage.setItem("models",JSON.stringify(saved));
-  localStorage.setItem("modelSources",JSON.stringify(choices));
+  windowPicker.modelSources[k]={source:group.source||"",revision:group.revision||""};
+  windowPicker.models[k]=model;
+  persistPicker([k]);
 }
 function selectedSources(targets){
   return Object.fromEntries(agents.filter(a=>a.source && targets.includes(a.key)).map(a=>[a.key,a.source]));
@@ -403,11 +420,10 @@ async function chooseSource(btn){
       || f.default || f.levels[0]) : "";
   const next=lv ? f.base+(f.sep||"-")+lv : f.base;
   const checked=new Set(selected()), lead=$("#lead").value;
-  try {rememberSource(key,group,next);}
-  catch(e) {ui.toast(meetingText("保存模型选择失败","Could not save model selection"),"error");return;}
+  rememberSource(key,group,next);
   await loadAgents({agents:agentCatalog,workspace:WS});
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb=>{
-    cb.checked=!cb.disabled && checked.has(cb.value);
+    cb.checked=!cb.disabled && checked.has(cb.value) && !agents.find(a=>a.key===cb.value)?.stale;
   });
   syncLead();
   if (selected().includes(lead)) $("#lead").value=lead;
@@ -434,7 +450,7 @@ function showModelPop(p){
 async function loadAgents(data){
   const r = data || await (await api("/api/agents")).json();
   agentCatalog=r.agents;
-  const recalled=rememberedSources();
+  const recalled=windowPicker.modelSources;
   agents = agentCatalog.map(a=>activeAgent(a,recalled[a.key])); WS = r.workspace || WS;
   const changedSeats=agents.filter(a=>a.stale).map(a=>a.short||a.label);
   if (changedSeats.length) ui.toast(changedSeats.join(", ")+meetingText(" 的模型来源已变化，请重新选择并勾选。"," model sources changed. Select the model and seat again."),"info");
@@ -465,7 +481,7 @@ async function loadAgents(data){
     if (bad && !authWarned.has(a.key)) { authWarned.add(a.key); ui.toast(`${SHORT[a.key] || a.label} 登录已失效，点右上角的「登录」重新登录。`, "error", 12000); }
     if (!bad) { authWarned.delete(a.key); loginWaiting.delete(a.key); }
   });
-  let saved = {}; try { saved = JSON.parse(localStorage.getItem("models") || "{}"); } catch(e){}
+  const saved = windowPicker.models;
   // 参会条和右上角一样：没装的不显示（装了但应用没开的照旧灰着，开了自动恢复）
   $("#targets").innerHTML = shown.map(a => {
     const cur = [saved[a.key], a.default_model].find(m => a.models.includes(m)) || a.models[0] || "";
@@ -506,7 +522,20 @@ async function loadAgents(data){
       const lvSel = document.querySelector(`select.lvl[data-k="${a.key}"]`);
       lvSel.innerHTML = levelOpts(f, lvSel.value);
     }
-    if (c.contains("model") || c.contains("fam") || c.contains("lvl")) { saveModels(); loadSessions(); } else syncLead();
+    if (c.contains("model") || c.contains("fam") || c.contains("lvl")) {
+      const key=e.target.dataset.k;
+      windowPicker.models[key]=models()[key];
+      persistPicker([key]);
+      loadSessions();
+    } else {
+      const seat=agents.find(a=>a.key===e.target.value);
+      if (e.target.checked && seat?.stale) {
+        // Explicitly checking the currently shown fallback acknowledges the changed source.
+        rememberSource(seat.key,{source:seat.source,revision:seat.connection_id},models()[seat.key]);
+        seat.stale=false;
+      }
+      syncLead();
+    }
     chipLabels();
   };
   syncLead(); loadSessions(); chipLabels();
@@ -684,15 +713,19 @@ async function refreshAgentStatus(force){
 // 重新生成参会条，保留勾选和主持人：原来就可用的保持原样；刚变可用的默认勾上；变不可用的灰掉、取消勾选
 async function rebuildAgents(data){
   const checked = new Set(selected()), had = new Set(agents.filter(a => a.ok).map(a => a.key));
-  const oldConnections=new Map(agents.map(a=>[a.key,a.connection_id]));
+  const previous=new Map(agents.map(a=>[a.key,a]));
   const lead = $("#lead").value;
   await loadAgents(data);
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => {
     if (cb.disabled) return;
     const seat=agents.find(a=>a.key===cb.value);
-    if (seat?.stale) { cb.checked=false; return; }
+    const old=previous.get(cb.value);
+    if (seat?.stale || (old && ((old.source||"")!==(seat.source||"") || !!old.text_only!==!!seat.text_only))) {
+      cb.checked=false;
+      return;
+    }
     cb.checked = seat?.text_only || seat?.source
-      ? had.has(cb.value) && checked.has(cb.value) && oldConnections.get(cb.value)===seat.connection_id
+      ? had.has(cb.value) && checked.has(cb.value) && old?.connection_id===seat.connection_id
       : had.has(cb.value) ? checked.has(cb.value) : true;
   });
   syncLead();
@@ -719,13 +752,6 @@ function models(){
     o[s.dataset.k] = lv ? `${s.value}${sep}${lv}` : s.value;
   });
   return o;
-}
-function saveModels(){
-  // 和已存的合并：暂时没装（参会条上不显示）的那家，之前选的模型留着
-  try {
-    let old = {}; try { old = JSON.parse(localStorage.getItem("models") || "{}") || {}; } catch(e){}
-    localStorage.setItem("models", JSON.stringify({...old, ...models()}));
-  } catch(e){}
 }
 function loadSessions(){
   // 显示当前对话里，各智能体对应的会话；每个对话有自己的一套
@@ -833,10 +859,36 @@ $("#newConv").onclick = newConversation;
 function selected(){ return [...document.querySelectorAll("#targets input:checked")].map(i => i.value); }
 function syncLead(){
   const s = selected(), v = $("#lead").value;
+  syncRecipients(s);
   $("#lead").innerHTML = s.map(k => `<option value="${esc(k)}">${esc(SHORT[k] || labels[k])}</option>`).join("");
   if (s.includes(v)) $("#lead").value = v;
 }
 const meetingText = (zh, en) => window.ROUNDTABLE_LANG === "en" ? en : zh;
+function syncRecipients(targets){
+  const box=$("#apiRecipients");
+  const direct=agents.filter(a=>a.text_only && targets.includes(a.key));
+  const label=box.querySelector("strong"), summary=box.querySelector("span"), list=box.querySelector("ul");
+  box.hidden=!direct.length;
+  if (box.hidden) {
+    box.open=false;
+    label.textContent=summary.textContent="";
+    list.replaceChildren();
+    return;
+  }
+  const names=direct.map(a=>{
+    const key=a.key==="antigravity"?"gemini":a.key;
+    const seat=providerSpec[key]?.name || a.label;
+    return a.name ? seat+" / "+a.name : seat;
+  });
+  label.textContent=meetingText("API 直连 · 仅文字","Direct API · Text only");
+  summary.textContent=meetingText("本轮文字和相关历史将发往 ","Text and relevant history will go to ")+names.join(meetingText("、",", "));
+  const current=models();
+  list.replaceChildren(...direct.map((a,i)=>{
+    const li=document.createElement("li");
+    li.textContent=names[i]+" · "+(current[a.key]||a.default_model||"—");
+    return li;
+  }));
+}
 function meetingOptions(){
   const policy = ["workflow", "debate"].includes(mode);
   const strategy = policy ? $("#strategy").value : "balanced";
@@ -2590,10 +2642,11 @@ $("#setSave").onclick = async () => {
       loadAccounts();
     }
     if (changed.length || changedProfiles.length) {
-      try {const sources=rememberedSources(); changed.forEach(k=>delete sources[k]);
-        localStorage.setItem("modelSources",JSON.stringify(sources));} catch(e){}
-      try { const saved = JSON.parse(localStorage.getItem("models") || "{}"); changed.forEach(k => delete saved[k]);
-            localStorage.setItem("models", JSON.stringify(saved)); } catch(e){}
+      for (const k of changed) {
+        delete windowPicker.modelSources[k];
+        delete windowPicker.models[k];
+      }
+      if (changed.length) persistPicker(changed);
       await rebuildAgents();
     }
     if (r.settings.default_mode !== before.default_mode) setMode(r.settings.default_mode);
@@ -2704,16 +2757,15 @@ function applyWorkflowSettings(t){
   roles = Object.assign({}, t.roles || {}); saveRoles();
   document.querySelectorAll("select.role").forEach(sel => { sel.innerHTML = roleOptions(roles[sel.dataset.k] || ""); });
   if (t.models && Object.keys(t.models).length) {
-    let saved = {}; try { saved = JSON.parse(localStorage.getItem("models") || "{}"); } catch(e){}
-    try { localStorage.setItem("models", JSON.stringify(Object.assign(saved, t.models))); } catch(e){}
-    const picked=rememberedSources();
+    Object.assign(windowPicker.models,t.models);
+    const picked=windowPicker.modelSources;
     for (const key of Object.keys(t.models)) {
       const group=agentCatalog.find(a=>a.key===key)?.sources?.find(g=>g.source===(t.sources?.[key]||"") && g.models.includes(t.models[key]));
       if (group) picked[key]={source:group.source, revision:group.revision};
       else if (t.sources?.[key]) picked[key]={source:t.sources[key],revision:""};
       else delete picked[key];
     }
-    try {localStorage.setItem("modelSources",JSON.stringify(picked));} catch(e){}
+    persistPicker(Object.keys(t.models));
     loadAgents({agents:agentCatalog, workspace:WS});
   }
   document.querySelectorAll("#targets input[type=checkbox]").forEach(cb => { if (!cb.disabled) {

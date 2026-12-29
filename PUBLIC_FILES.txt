@@ -19,6 +19,7 @@ desktop.py
 evidence.py
 docs/add-ai.md
 docs/images/roundtable-debate.png
+docs/images/roundtable-debate-zh-CN.png
 docs/plugin-examples/echo-test.json
 docs/plugin-examples/example_agent.py
 docs/plugin-examples/my-cli.json

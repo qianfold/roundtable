@@ -2,11 +2,17 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Roundtable brings **Claude Code, Codex, Gemini, DeepSeek and plugins** into one conversation on Windows. Compare independent answers, review drafts anonymously, debate trade-offs, or run a workflow that assigns work and checks the result. Use your own provider accounts. All four seats support account sign-in, local tools and direct text APIs through a service or local port.
+**Ask once. Compare four answers.** Roundtable is an open-source Windows app that brings Claude Code, Codex, Gemini and DeepSeek into one conversation. Let them review drafts anonymously, debate a decision or split a task and check the result.
+
+Keep your usual account or local tool, add direct text APIs, and choose a provider and model for each seat. Plugins can add more participants.
 
 **[Download for Windows / 下载 Windows 版](https://github.com/qianfold/roundtable/releases/latest)** · Windows 10 or 11, 64-bit
 
-![Roundtable showing a sample debate in its English interface](docs/images/roundtable-debate.png)
+[First conversation](#start-your-first-conversation) · [Five modes](#choose-a-mode) · [Switch providers](#switch-providers-from-the-model-picker) · [Add a fifth AI](docs/add-ai.md) · [Troubleshooting](#troubleshooting)
+
+![Four answers side by side in the English interface, with two direct API sources and their model IDs expanded below the participant bar](docs/images/roundtable-debate.png)
+
+*Roundtable 3.2.1 with sample responses and votes. Before sending, expand **Direct API · Text only** to check the source and model ID for each selected direct API seat. Local tools can still contact their own providers.*
 
 ## Install or update / 安装或更新
 
@@ -21,13 +27,15 @@ For a new installation, choose a dedicated empty folder. To upgrade, select the 
 
 全新安装请选择专用空文件夹。升级请选择原安装目录。首次安装缺少依赖时需要联网。发布页列有两个文件的 SHA-256 校验值。[中文安装指南](README.zh-CN.md#安装)
 
+For a manual update, finish any active meetings, then open **Settings → Startup & service → Update from a package…** and select the Windows ZIP. Keep a copy of any edits to program files. The updater backs up settings, session indexes and conversations before replacing program files. It keeps workspaces, agent projects and plugins. Updates require a local package.
+
 ### Start your first conversation
 
 1. Open Roundtable from the desktop shortcut or run `start.bat` in the installation folder.
 2. Open **Settings → Accounts & install** to see which agents are available. Sign in to the provider you want to use. You can start with a single agent. To use an API without installing a local agent, go to **Models & permissions**.
 3. Select the agent, choose **Direct**, and send a question. To compare two answers, select a second agent before you send. To try **Debate**, ask a question with a real trade-off, such as “For a small Windows app, should the first release use a portable ZIP or an installer? Consider ease of use and upgrades.”
 
-Starting in 2.2.0, agents are asked to reply in the language of your question. An explicit request takes priority. For example, “请用英语总结这次讨论” asks for an English summary even when the interface is set to Chinese. Choose **Settings → Appearance** to change the interface language. In Roundtable, a built-in project appears as “Roundtable – Codex” in English or “圆桌 – Codex” in Chinese. Switching languages keeps custom project names, folder paths, and chat history intact. External clients may show the folder name or refresh their project list the next time they register a project or restart.
+Agents are asked to reply in the language of your question. An explicit request takes priority. For example, “请用英语总结这次讨论” asks for an English summary even when the interface is set to Chinese. Choose **Settings → Appearance** to change the interface language. In Roundtable, a built-in project appears as “Roundtable – Codex” in English or “圆桌 – Codex” in Chinese. Switching languages keeps custom project names, folder paths, and chat history intact. External clients may show the folder name or refresh their project list the next time they register a project or restart.
 
 ## Choose a mode
 
@@ -53,13 +61,20 @@ When all seats approve a debate draft, each seat also confirms whether it specif
 
 If Gemini reports an exhausted quota through Antigravity, its card shows the estimated reset time when available. In Review mode, use **Retry this review** on the missing reviewer's card to send the same draft back to that seat. The response appears on the original card. The author and the other reviewers keep their results.
 
+### Advanced workflows
+
+- **Compare answers.** Select **Side by side** above the conversation to see parallel answers in columns. **Tabs** keeps one answer visible at a time. Open a participant’s model menu to give it a role, such as a tester or a reviewer.
+- **Reuse a setup.** Choose **Templates → Save current setup as a template…** to save participants, roles, models and permissions. After loading a template, check its sources and reselect the API seats you want. Template exports can include your custom role text. Check the file before sharing it.
+- **Work on code in isolation.** In **Split**, enable edits and choose the Git worktree option for a repository. Review the base commit first. Worktrees start from that commit and exclude uncommitted edits. Review the result before merging. If a step fails, the final message identifies the worktrees or commits kept for recovery.
+- **Retry a single answer.** In **Direct**, retry a failed seat on its own to keep the other answers. Finish or stop active work before quitting from the Windows tray. Closing the desktop window hides it in the tray.
+
 ## Connect agents
 
 | Agent | Setup |
 |---|---|
 | Claude Code | Use Claude Code, an existing API sign-in or the Messages API. |
 | Codex | Keep your desktop setup, use your local Codex sign-in with the app closed, or configure a direct text API. See below. |
-| Gemini | The default connection uses the official Gemini CLI. Sign in with Google when prompted. You can also select Antigravity in settings and keep its desktop app open. |
+| Gemini | Sign in with Google through Gemini CLI, use the running Antigravity desktop app or connect directly to a text API. |
 | DeepSeek | Use DeepSeek Harness, DSH NEXT or a compatible API. |
 
 Roundtable detects the agents you already have. You can add others later from **Accounts & install**. Select a model, reasoning level, and optional role for each participant. Reuse a combination of agents, roles, and permissions by saving it as a workflow template.
@@ -79,6 +94,10 @@ Open **Settings → Accounts & install** for a provider's sign-in flow. Complete
 
 Click a model name on the participant bar. The check mark shows the current model under its source. Choose a different group to change just that seat for the next turn. The current turn keeps its original source. You can keep your signed-in client and multiple APIs at the same time.
 
+**Check who receives the prompt.** Select a direct API seat and expand **Direct API · Text only** below the participant bar. The list shows the selected direct API sources and model IDs. Each listed provider receives the prompt and relevant history. A local client or CLI manages its own connection separately.
+
+Each open window keeps its current selection. Changing a model in another window does not redirect the current draft. If you remove a selected source, Roundtable clears that seat’s check mark. Review the replacement and select the seat again.
+
 1. In **Settings → Models & permissions** choose **Add API source** under Claude, Codex, Gemini or DeepSeek. You can also use **Manage model sources** in the picker.
 2. Enter a unique name, protocol, base URL and one or more model IDs, one per line. Enter a key you have permission to use. All seats support compatible Chat Completions and Responses endpoints in addition to the provider-specific options. Match the protocol to your gateway.
 3. Select a model to test, then save. The test sends a short request that may be billed. Click the model name to switch back and forth. When two sources offer the same ID, check the source badge before sending. The selected service receives meeting text and relevant history.
@@ -93,7 +112,7 @@ Native credentials stay with each client. Named API keys are isolated by source,
 2. **Save**, then explicitly select the API seat in the participant list. Starting a meeting sends text and relevant conversation history to each selected provider, including any quoted material.
 3. Direct API is text only. Remove attachments, selected paths and edit permissions for the meeting. Use the local tool for file access, its sandbox or a native project. Restore the previous connection to resume paused work.
 
-Windows Credential Manager stores each key separately by Windows user, installation folder, provider and base URL. Settings and meeting records do not contain the key. Leave the field blank to reuse an existing key for that address. **Remove saved key** affects only the active API entry. Moving the installation requires entering keys again. Changing the primary direct address or uninstalling leaves earlier `Roundtable/<provider>/…` credentials in Windows. Verify the address in **Windows Credentials** before removing obsolete entries. API usage and costs are managed by the service provider.
+Windows Credential Manager separates keys by Windows user, installation folder, seat, base URL and named source. Settings and meeting records do not contain the key. Leave the field blank to reuse the key for the same source and address. **Remove saved key** affects only the active API entry. Moving the installation requires entering keys again. Changing the primary direct address or uninstalling leaves earlier `Roundtable/<provider>/…` credentials in Windows. Verify the address in **Windows Credentials** before removing obsolete entries. API usage and costs are managed by the service provider.
 
 For another independent participant, follow the [fifth-seat plugin guide](docs/add-ai.md).
 
@@ -110,6 +129,17 @@ If you are **setting up API key sign-in for the first time** and your PowerShell
 - Answer timeouts default to unlimited on new installations. In Settings, set the per-answer timeout to `0` to wait until a participant finishes. You can stop the meeting at any time. Existing installations keep their saved timeout until you change it.
 - The web service listens on `127.0.0.1` and is designed for a trusted, single-user machine. Python plugins in `plugins/` execute locally. Use plugins from sources you trust.
 - If you move an existing installation, quit Roundtable first. Use `tools/move_root.py` to preserve workspace, worktree, and agent project references. The uninstaller keeps user data by default. If you choose to delete app data, it removes settings, chat records, session indexes, and logs. User projects, uploads, backups, and plugins are retained.
+
+## Troubleshooting
+
+| What you see | What to check |
+|---|---|
+| A participant is missing | Open **Settings → Accounts & install** to check its local tool. For a text API, use **Models & permissions** to configure the seat without installing a client. For a plugin, check **Add another AI** and restart Roundtable from the tray after changing the plugin file. |
+| The same model appears twice | Check the source badge beside its name. Choose the intended provider, then expand the direct API notice to verify the model ID. A different provider may charge separately. |
+| The API seat is unchecked | A saved template or a change to a source can require confirmation. Review the provider and model, then check the seat. If the settings have changed in another window, refresh and choose again. |
+| The connection test fails | Confirm the protocol, base URL and model ID. Check the provider’s key permissions and quota. For a local gateway, make sure it is running and that the port and path prefix match. Testing may incur a charge. |
+| A file cannot be sent | Direct APIs accept text only. Use a local tool that supports the attachment or remove files and selected paths, then turn off edits. |
+| The app still runs after closing its window | Right-click the tray icon and choose **Quit Roundtable**. Save unsent drafts first. Quitting cancels active work. |
 
 ## Source and contributions
 

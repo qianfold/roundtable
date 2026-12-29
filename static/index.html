@@ -82,6 +82,10 @@ window.ROUNDTABLE_AUTH = ["X-Roundtable-Token", "__ROUNDTABLE_TOKEN__"];
           <div class="agent-bar" id="agentBar" hidden></div>
           <form id="f" class="composer" autocomplete="off">
             <div class="agents-bar" id="targets"></div>
+            <details class="api-recipients" id="apiRecipients" data-no-i18n hidden>
+              <summary><strong></strong><span aria-live="polite"></span></summary>
+              <ul></ul>
+            </details>
             <div class="chips" id="chips"></div>
             <textarea id="prompt" rows="1" placeholder="输入指令…（Enter 发送，Shift+Enter 换行）"></textarea>
             <div class="path-row" id="pathRow" hidden>

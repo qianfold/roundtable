@@ -994,32 +994,37 @@ class Orchestrator:
             if getattr(self, "closing", False):
                 raise ValueError("服务正在关闭")
             job = self.jobs.get(job_id)
-        if not job:
-            raise ValueError("对话不存在")
-        if key not in self.agents:
-            raise ValueError("未知的智能体")
-        with job.lock:
-            if job.deleted:
+            if not job:
                 raise ValueError("对话不存在")
-            if job.state == "running":
-                raise ValueError("这个对话还在跑，等它结束再重试")
-            if job.mode != "direct":
-                raise ValueError("只有“直接”模式能单独重试某一家；分工、互审请重新发送")
-            if job.progress.get("verify_result"):
-                raise ValueError("原任务已经完成，请只补齐核验")
-            if key not in (job.targets or []):
-                raise ValueError("这一家没参加这一轮")
-            st = (job.agent_state or {}).get(key) or {}
-            if st.get("state") == "done":
-                raise ValueError("这一家这一轮已经答好了")
-            job.handle = RunHandle()
-            job.state = "running"
-        job.emit("system", "info", f"重试：{self.name(key)}")
-        threading.Thread(target=self._run_retry, args=(job, key), daemon=True).start()
+            if key not in self.agents:
+                raise ValueError("未知的智能体")
+            with job.lock:
+                if job.deleted:
+                    raise ValueError("对话不存在")
+                if job.state == "running":
+                    raise ValueError("这个对话还在跑，等它结束再重试")
+                if job.mode != "direct":
+                    raise ValueError("只有“直接”模式能单独重试某一家；分工、互审请重新发送")
+                if job.progress.get("verify_result"):
+                    raise ValueError("原任务已经完成，请只补齐核验")
+                if key not in (job.targets or []):
+                    raise ValueError("这一家没参加这一轮")
+                st = (job.agent_state or {}).get(key) or {}
+                if st.get("state") == "done":
+                    raise ValueError("这一家这一轮已经答好了")
+                previous = job.state, job.handle, getattr(job, "_thread", None)
+                worker = threading.Thread(target=self._run_retry, args=(job, key), daemon=True)
+                job.state, job.handle, job._thread = "running", RunHandle(), worker
+                try:
+                    worker.start()
+                except RuntimeError:
+                    job.state, job.handle, job._thread = previous
+                    raise
         return job
 
     def _run_retry(self, job, key):
         try:
+            job.emit("system", "info", f"重试：{self.name(key)}")
             out = self.ask(job, key, self._task_text(job), "重试")
             others_ok = all(((job.agent_state or {}).get(k) or {}).get("state") == "done" for k in job.targets)
             if out is None:

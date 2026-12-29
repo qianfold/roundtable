@@ -92,29 +92,30 @@ def prepare_profiles(root, key, previous, rows):
     if not isinstance(rows, list) or len(rows) > 24:
         raise ValueError(BAD_PROFILE)
     todo = {p["id"]:p for p in previous}
-    names, result, changes = set(), [], []
+    names, result, changes, retired = set(), [], [], []
     for row in rows:
         data = _profile(row, key)
         ident = row.get("id", "")
         if not isinstance(ident, str) or (ident and ident not in todo):
             raise ValueError(CHANGED)
-        old = todo.get(ident)
+        # A moved or keyless source still consumes its ID. Retire its old key separately.
+        old = todo.pop(ident, None)
         if old and row.get("revision") != old["revision"]:
             raise ValueError(CHANGED)
         if data["name"].casefold() in names:
             raise ValueError(BAD_PROFILE)
         names.add(data["name"].casefold())
         if old and dict(data, id=ident, revision=old["revision"]) == old and not row.get("secret"):
-            result.append(todo.pop(ident))
+            result.append(old)
             continue
         saved, secret = _secret(root, key, row, data, old)
         ident = ident or uuid.uuid4().hex
         if secret:
             changes.append((key, data["base_url"], saved, secret, ident))
-        if old and old["base_url"] == data["base_url"] and not data.get("keyless"):
-            todo.pop(ident)
+        if old and (old["base_url"] != data["base_url"] or data.get("keyless")):
+            retired.append(old)
         result.append(dict(data, id=ident, revision=uuid.uuid4().hex))
-    for old in todo.values():
+    for old in [*retired, *todo.values()]:
         if not old.get("keyless"):
             secret = _read_key(root, key, old)
             if secret:

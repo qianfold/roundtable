@@ -438,6 +438,18 @@ details.step-box > .step-body { padding: 10px 4px 2px 30px; min-width: 0; }
 }
 /* 参会条始终一行：放不下时各家的“模型 · 强度”先缩成省略号（悬停看全名），名字和勾选框不缩 */
 .agents-bar { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; min-width: 0; }
+.api-recipients { margin: 5px 0 1px; font-size: 12px; color: var(--text-secondary); }
+.api-recipients summary { display: flex; align-items: center; gap: 7px; padding: 4px 7px;
+  border-radius: 6px; cursor: pointer; background: var(--bg-subtle); }
+.api-recipients summary::-webkit-details-marker { display:none; }
+.api-recipients summary::after { content: ""; width: 6px; height: 6px; margin: 0 3px 3px auto;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); flex: none; }
+.api-recipients[open] summary::after { margin-block: 3px 0; transform: rotate(225deg); }
+.api-recipients strong { color: var(--text-primary); flex: none; }
+.api-recipients summary span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.api-recipients[open] summary span { white-space: normal; overflow-wrap: anywhere; }
+.api-recipients ul { margin: 4px 0; padding: 0 9px 0 24px; line-height: 1.6;
+  max-height: min(132px, 16vh); overflow: auto; overflow-wrap: anywhere; }
 .agent-chip {
   position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; flex: 0 1 auto;
   border: 1px solid var(--border-subtle); border-radius: 99px; padding: 1px 2px 1px 8px; font-size: 12.5px;
